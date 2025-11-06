@@ -159,11 +159,11 @@ var PresetLUTs = map[string]LUT{
 	},
 	"VV2": {
 		Name:        "Velvia",
-		Description: "高饱和度胶片模拟2",
+		Description: "富士 Velvia 胶片模拟",
 		Params: LUTParams{
 			DynamicRange:    DR400,
 			Temperature:     6100,
-			WBRed:           -2,
+			WBRed:           0,
 			WBBlue:          0,
 			Highlight:       -2,
 			Shadow:          -2,
