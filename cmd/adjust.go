@@ -16,6 +16,7 @@ var (
 	gamma       float64
 	temperature int
 	dehaze      float64
+	lutName     string
 	output      string
 )
 
@@ -30,7 +31,8 @@ var adjustCmd = &cobra.Command{
   - 锐化 (--sharpen)
   - Gamma 调整 (--gamma)
   - 色温调整 (--temperature)
-  - 去雾 (--dehaze)`,
+  - 去雾 (--dehaze)
+  - LUT 滤镜 (--lut)`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		inputPath := args[0]
@@ -44,6 +46,7 @@ var adjustCmd = &cobra.Command{
 			Gamma:       gamma,
 			Temperature: temperature,
 			Dehaze:      dehaze,
+			LUTName:     lutName,
 		}
 
 		if output == "" {
@@ -65,6 +68,7 @@ func init() {
 	adjustCmd.Flags().Float64Var(&gamma, "gamma", 1.0, "Gamma 调整 (0.1 到 3.0)")
 	adjustCmd.Flags().IntVar(&temperature, "temperature", 6500, "色温调整，单位 K (2000-10000，6500 为标准日光)")
 	adjustCmd.Flags().Float64Var(&dehaze, "dehaze", 0, "去雾强度 (0 到 100)")
+	adjustCmd.Flags().StringVar(&lutName, "lut", "", "应用预设 LUT 滤镜 (如: FL, PROVIA, VELVIA)")
 	adjustCmd.Flags().StringVarP(&output, "output", "o", "", "输出文件路径")
 }
 

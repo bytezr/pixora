@@ -1,6 +1,6 @@
 # xpix
 
-xpix 是一个强大的图像处理命令行工具，使用 Go 语言开发。
+xpix 是一个为摄影爱好者设计的图像后期处理命令行工具，使用 Go 语言开发。
 
 ## 特性
 
@@ -105,6 +105,15 @@ xpix adjust photo.jpg --gamma 1.2
 
 # 组合调整
 xpix adjust photo.jpg -b 10 -t 15 -s 20 -e 5 --sharpen 25 --dehaze 30 -o enhanced.jpg
+
+# 使用 LUT 滤镜（胶片模拟）
+xpix adjust photo.jpg --lut FL  # 怀旧负片
+xpix adjust photo.jpg --lut PROVIA  # 标准胶片
+xpix adjust photo.jpg --lut VELVIA  # 高饱和度胶片
+xpix adjust photo.jpg --lut NEG  # 富士负片 (Reala Ace)
+
+# 查看所有可用 LUT
+xpix lut
 ```
 
 ### 调整图像尺寸
@@ -169,6 +178,15 @@ xpix info photo.jpg
 - `xpix config path` - 显示配置文件路径
 - `xpix config show` - 显示当前配置
 
+### `xpix lut`
+
+列出所有可用的 LUT 滤镜模板。
+
+**使用示例：**
+```bash
+xpix lut  # 查看所有可用 LUT
+```
+
 ### `xpix info`
 
 显示图像元数据信息。
@@ -196,6 +214,7 @@ xpix info photo.jpg
 | `--gamma` | - | Gamma 调整 | 0.1 到 3.0 |
 | `--temperature` | - | 色温调整（开尔文） | 2000-10000（6500 为标准日光） |
 | `--dehaze` | - | 去雾强度 | 0 到 100 |
+| `--lut` | - | 应用预设 LUT 滤镜 | FL, NN, VV, VV2 等 |
 
 **色温参考：**
 - 2000-3000K：暖光（烛光、日出/日落）

@@ -19,6 +19,7 @@ type AdjustOptions struct {
 	Gamma       float64 // 0.1 到 3.0
 	Temperature int     // 色温 K (2000-10000，6500 为标准日光)
 	Dehaze      float64 // 0 到 100
+	LUTName     string  // LUT 滤镜名称
 }
 
 // Adjust 调整图像的亮度、对比度、饱和度
@@ -43,6 +44,19 @@ func Adjust(inputPath, outputPath string, opts AdjustOptions) error {
 
 func adjustImage(img image.Image, opts AdjustOptions) image.Image {
 	result := img
+
+	// 如果指定了 LUT，优先应用 LUT
+	if opts.LUTName != "" {
+		lut, err := GetLUT(opts.LUTName)
+		if err != nil {
+			fmt.Printf("⚠️  %v\n", err)
+		} else {
+			fmt.Printf("🎨 应用 LUT: %s (%s)\n", lut.Name, lut.Description)
+			result = ApplyLUT(result, lut)
+			// LUT 已包含大部分调整，直接返回
+			return result
+		}
+	}
 
 	// 去雾处理（先处理）
 	if opts.Dehaze > 0 {
