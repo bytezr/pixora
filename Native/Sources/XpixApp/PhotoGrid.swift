@@ -150,7 +150,7 @@ struct PhotoGrid: NSViewRepresentable {
             }
             let asset = parent.assets[index-parent.folders.count]
             if !parent.selection.contains(asset.id) { parent.selection = [asset.id] }
-            for (title,action) in [("预览", { self.parent.open(asset) }), ("在 Finder 中显示", { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }), ("用默认应用打开", { NSWorkspace.shared.open(asset.url); return () }), ("重命名…", { self.parent.rename(asset) }), ("移到废纸篓…", { self.parent.trash() })] {
+            for (title,action) in [("查看", { self.parent.open(asset) }), ("在 Finder 中显示", { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }), ("用默认应用打开", { NSWorkspace.shared.open(asset.url); return () }), ("重命名…", { self.parent.rename(asset) }), ("移到废纸篓…", { self.parent.trash() })] {
                 menu.addItem(ActionMenuItem(title:title,action:action))
             }
             return menu

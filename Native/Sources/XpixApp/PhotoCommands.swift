@@ -28,6 +28,9 @@ struct PhotoCommands: Commands {
                 .keyboardShortcut("-",modifiers:.command).disabled(model.thumbnailSize <= 130)
         }
         CommandMenu("浏览") {
+            Button("查看所选照片") { model.inspect() }
+                .disabled(model.assets.isEmpty)
+            Divider()
             Picker("搜索与筛选范围",selection:$model.query.scope) {
                 ForEach(PhotoScope.allCases) { scope in Text(scope.title).tag(scope) }
             }

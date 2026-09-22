@@ -92,7 +92,14 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     @Published var error: String?
     @Published var scanning = false
     @Published var operating = false
-    @Published var preview: Asset?
+    /// What the inspector is showing. Empty means it is closed; the count is what
+    /// makes it a full-screen viewer or a comparison.
+    @Published var inspecting: [Asset] = []
+    @Published var inspectorFocus: String?
+    private let inspectorWindow = InspectorWindow()
+    /// The inspected photos as the index currently has them, so a mark made in the
+    /// inspector is on screen before the shutter of the next one.
+    var inspected: [Asset] { inspecting.map { shown in assets.first { $0.id == shown.id } ?? shown } }
     /// View state the menu bar also drives, so every action has a keyboard entry point.
     @Published var navigator: NavigatorMode = .folders
     /// The sidebar's stacked panels collapse independently of each other.
@@ -163,7 +170,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             folders = currentFolder.flatMap { folderChildren[$0.id] } ?? rootFolders
             total = result.total; assets = result.assets
             tagCounts = (try? await repository.tagCounts(request)) ?? []
-            if let shown = preview, let updated = assets.first(where: { $0.id == shown.id }) { preview = updated }
+            if !inspecting.isEmpty { inspecting = inspecting.map { shown in assets.first { $0.id == shown.id } ?? shown } }
             selection.formIntersection(Set(assets.map(\.id) + folders.map(\.id)))
         } catch { self.error = error.localizedDescription }
     }
@@ -250,9 +257,63 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     }
     func navigate(_ delta: Int) {
         guard !assets.isEmpty else { return }
-        let current = assets.firstIndex { $0.id == preview?.id || (preview == nil && selection.contains($0.id)) } ?? 0
+        let anchor = inspecting.first?.id ?? selected.first?.id
+        let current = assets.firstIndex { $0.id == anchor } ?? 0
         let asset = assets[min(max(0,current + delta),assets.count - 1)]
-        selection = [asset.id]; if preview != nil { preview = asset }
+        selection = [asset.id]
+        if !inspecting.isEmpty { inspecting = [asset]; inspectorFocus = asset.id }
+    }
+    /// Opens on the selection, or on the one photo that was asked for. Anything
+    /// beyond the first four is kept in the count but not put on screen: a fifth
+    /// column leaves every photo too narrow to judge.
+    func inspect(_ asset: Asset? = nil) {
+        if let asset {
+            if !selection.contains(asset.id) { selection = [asset.id] }
+            inspecting = selection.count > 1 ? selected : [asset]
+        } else {
+            inspecting = selected.isEmpty ? Array(assets.prefix(1)) : selected
+        }
+        guard !inspecting.isEmpty else { return }
+        inspectorFocus = inspecting.first?.id
+        inspectorWindow.show(self)
+    }
+    func closeInspector() {
+        guard !inspecting.isEmpty else { return }
+        inspecting = []; inspectorFocus = nil
+        inspectorWindow.close()
+    }
+    /// Marks go to the focused photo alone — comparing two frames is how you
+    /// decide which one of them to rate.
+    func markInspected(rating: Int? = nil,flag: Int? = nil,label: Int? = nil) {
+        guard let id = inspectorFocus ?? inspecting.first?.id else { return }
+        mark(ids:[id],rating:rating,flag:flag,label:label)
+    }
+    /// The inspector's own keys. They match the grid's, so muscle memory carries
+    /// across: the difference is that arrows move the focus when several photos
+    /// are being compared, and move through the folder when one is.
+    func handleInspectorKey(_ event: NSEvent) -> Bool {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if event.keyCode == 53 || key == " " { closeInspector(); return true }
+        guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
+        switch event.keyCode {
+        case 123,126: moveFocus(-1); return true
+        case 124,125: moveFocus(1); return true
+        default: break
+        }
+        switch key {
+        case "0","1","2","3","4","5": markInspected(rating:Int(key!)!); return true
+        case "p": markInspected(flag:1); return true
+        case "x": markInspected(flag:-1); return true
+        case "u": markInspected(flag:0); return true
+        default: return false
+        }
+    }
+    private func moveFocus(_ delta: Int) {
+        guard inspecting.count > 1 else { navigate(delta); return }
+        let shown = Array(inspecting.prefix(4))
+        let current = shown.firstIndex { $0.id == inspectorFocus } ?? 0
+        let next = shown[min(max(0,current + delta),shown.count - 1)]
+        inspectorFocus = next.id
     }
     func rename(_ asset: Asset) {
         guard !scanning && !operating else { return }

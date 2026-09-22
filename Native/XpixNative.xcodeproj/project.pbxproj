@@ -12,17 +12,18 @@
 		5D8A73C65B024DC585FE543C /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 0D344D4A97D38B33C867C890 /* AppIcon.icon */; };
 		657C58F1478CF0CE0062DF90 /* PhotoCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BDD66236F09BAE58FC1EFA3 /* PhotoCommands.swift */; };
 		A2435444FDEFC1425A9FEBCF /* PhotoGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 077A4487FEF2CE35CD54224E /* PhotoGrid.swift */; };
-		A468A0DFE00F8DAC0A4A0A48 /* PreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD651D5234B6903D7A1F8F21 /* PreviewView.swift */; };
 		BE60C84F6CE4B7FCC22408CC /* PhotoLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = 2EB3C4F9E86EA0A2CAF587AD /* PhotoLibrary */; };
 		C2A4AD065132FED165827CD1 /* HistogramPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A317490BE44D991AC2A2BA3F /* HistogramPanel.swift */; };
 		CB269B809BEC3ACAACBD8B11 /* NavigatorChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */; };
 		DC8B446466DDA8E293230D5C /* LibraryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A22B1810B20A5DE1CB215F3D /* LibraryModel.swift */; };
+		E4B6AFF6ECBF8C0BB0270DD2 /* PhotoInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 115532729915D3F5AB2BC507 /* PhotoInspector.swift */; };
 		EC5C52368C3ADF76CFFA15A1 /* XpixAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		077A4487FEF2CE35CD54224E /* PhotoGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoGrid.swift; sourceTree = "<group>"; };
 		0D344D4A97D38B33C867C890 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		115532729915D3F5AB2BC507 /* PhotoInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoInspector.swift; sourceTree = "<group>"; };
 		3583B32ED34EA2AB7ADD042A /* XpixApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XpixApp.swift; sourceTree = "<group>"; };
 		5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigatorChrome.swift; sourceTree = "<group>"; };
 		767EFC867495EB9B26CC89F6 /* XpixNative.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XpixNative.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -32,7 +33,6 @@
 		B8E10741A10DAE9971200314 /* Native */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Native; path = .; sourceTree = SOURCE_ROOT; };
 		CB1A765CB97C395280C35F80 /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
 		D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XpixAppDelegate.swift; sourceTree = "<group>"; };
-		FD651D5234B6903D7A1F8F21 /* PreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -90,7 +90,7 @@
 				5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */,
 				9BDD66236F09BAE58FC1EFA3 /* PhotoCommands.swift */,
 				077A4487FEF2CE35CD54224E /* PhotoGrid.swift */,
-				FD651D5234B6903D7A1F8F21 /* PreviewView.swift */,
+				115532729915D3F5AB2BC507 /* PhotoInspector.swift */,
 				3583B32ED34EA2AB7ADD042A /* XpixApp.swift */,
 				D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */,
 			);
@@ -179,7 +179,7 @@
 				CB269B809BEC3ACAACBD8B11 /* NavigatorChrome.swift in Sources */,
 				657C58F1478CF0CE0062DF90 /* PhotoCommands.swift in Sources */,
 				A2435444FDEFC1425A9FEBCF /* PhotoGrid.swift in Sources */,
-				A468A0DFE00F8DAC0A4A0A48 /* PreviewView.swift in Sources */,
+				E4B6AFF6ECBF8C0BB0270DD2 /* PhotoInspector.swift in Sources */,
 				4C6AECC3A813837F086CE22E /* XpixApp.swift in Sources */,
 				EC5C52368C3ADF76CFFA15A1 /* XpixAppDelegate.swift in Sources */,
 			);

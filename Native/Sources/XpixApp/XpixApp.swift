@@ -34,7 +34,6 @@ struct LibraryView: View {
         .onChange(of:model.query.sort) { reload() }
         .onChange(of:model.query.scope) { reload() }
         .onChange(of:model.query.tag) { reload() }
-        .sheet(item:Binding(get:{ model.preview },set:{ if model.preview?.id != $0?.id { model.preview = $0 } })) { asset in PreviewView(asset:asset,selectionCount:model.selected.count,service:model.thumbnails,previous:{ model.navigate(-1) },next:{ model.navigate(1) },mark:{ rating,flag in model.mark(rating:rating,flag:flag) }) }
         .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
             Button("移除资料库目录",role:.destructive) { if let root = pendingRemoval { model.remove(root) }; pendingRemoval = nil }
@@ -301,13 +300,13 @@ struct LibraryView: View {
     @ViewBuilder private var content: some View {
         if model.assets.isEmpty && model.visibleFolders.isEmpty { emptyState }
         else if model.viewMode == .gallery {
-            GalleryView(model:model,open:{ if !model.selection.contains($0.id) { model.selection = [$0.id] }; model.preview = $0 },key:handleKey)
+            GalleryView(model:model,open:{ model.inspect($0) },key:handleKey)
         }
         else {
             PhotoGrid(assets:model.assets,folders:model.visibleFolders,selection:$model.selection,thumbnailSize:model.thumbnailSize,service:model.thumbnails,
                       topInset:ChromeMetrics.top,bottomInset:ChromeMetrics.bottom,
                       resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
-                      open:{ if !model.selection.contains($0.id) { model.selection = [$0.id] }; model.preview = $0 },
+                      open:{ model.inspect($0) },
                       openFolder:{ model.openFolder($0) },key:handleKey,rename:model.rename,trash:model.trashSelected)
         }
     }
@@ -427,7 +426,7 @@ struct LibraryView: View {
         case "p": model.mark(flag:1); return true
         case "x": model.mark(flag:-1); return true
         case "u": model.mark(flag:0); return true
-        case " ": model.preview = model.selected.first; return model.preview != nil
+        case " ": model.inspect(); return true
         default: return false
         }
     }
