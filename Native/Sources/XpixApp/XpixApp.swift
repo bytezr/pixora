@@ -290,6 +290,21 @@ struct LibraryView: View {
             }
         }
         .navigationTitle(model.currentFolder?.name ?? "Pixora")
+        .toolbar {
+            ToolbarItemGroup(placement:.navigation) {
+                Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }
+                    .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
+            }
+            ToolbarItem(placement:.primaryAction) { viewModePicker }
+            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
+            ToolbarItemGroup(placement:.primaryAction) {
+                Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
+                    Label("导出",systemImage:"square.and.arrow.up")
+                }
+                    .disabled(model.selection.isEmpty || model.scanning || model.operating)
+                    .help("导出所选照片：胶片预设、水印与文件名模板")
+            }
+        }
     }
     /// The browsing column as one block: its own bars included, so it leaves in one
     /// movement rather than dissolving a piece at a time.
@@ -299,7 +314,6 @@ struct LibraryView: View {
                 content
                 GlassGroup(spacing:0) {
                     VStack(spacing:0) {
-                        actionBar
                         markingBar
                         Spacer(minLength:0)
                     }
@@ -307,25 +321,6 @@ struct LibraryView: View {
             }
             statusBar
         }
-    }
-    /// What used to be the window toolbar's content-side items, now floating over
-    /// the photos on the same glass as the marking bar.
-    private var actionBar: some View {
-        HStack(spacing:12) {
-            Button { model.scan() } label: { Image(systemName:"arrow.clockwise") }
-                .disabled(model.scanning || model.operating || model.roots.isEmpty)
-                .help("重新扫描").accessibilityLabel("重新扫描")
-            Spacer(minLength:8)
-            viewModePicker.frame(width:88)
-            Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
-                Image(systemName:"square.and.arrow.up")
-            }
-                .disabled(model.selection.isEmpty || model.scanning || model.operating)
-                .help("导出所选照片：胶片预设、水印与文件名模板").accessibilityLabel("导出")
-        }.buttonStyle(.borderless).controlSize(.small)
-            .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
-            .glassBar(Capsule())
-            .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
     }
     /// Finder's view switcher: one segmented control, icons only, top right.
     private var viewModePicker: some View {

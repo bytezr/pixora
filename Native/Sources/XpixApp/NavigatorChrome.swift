@@ -90,11 +90,7 @@ enum ChromeMetrics {
     /// Height of the gallery's filmstrip: one row of cells plus the section inset.
     static let filmstripThumbnail: CGFloat = 84
     static var filmstrip: CGFloat { filmstripThumbnail + 28 + 16 }
-    /// Two floating bars now: the content's own actions above the marking bar.
-    /// They live in the content rather than in the window toolbar, which is what
-    /// lets the whole column slide aside as one piece — a toolbar is window
-    /// furniture and cross-fades instead.
-    static var top: CGFloat { gap + (markingHeight + gap) * 2 }
+    static var top: CGFloat { gap + markingHeight + gap }
     /// Only the marking bar floats now; nothing overlaps the bottom of the grid.
     static var bottom: CGFloat { gap }
     /// The sidebar's stacked panels. Fixed heights: a panel that grew with the
