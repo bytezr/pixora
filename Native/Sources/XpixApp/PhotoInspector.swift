@@ -170,6 +170,22 @@ struct ZoomableImage: NSViewRepresentable {
     }
 }
 
+/// Keeps the photo in the middle once it is smaller than the window. A plain
+/// `NSClipView` pins its document to the origin, which in an unflipped view is
+/// the bottom left — so zooming out slid the photo into that corner instead of
+/// shrinking it in place.
+final class CentringClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        guard let documentView else { return rect }
+        // Below 1:1 the visible rect, measured in document coordinates, is larger
+        // than the document itself; that is the case to centre.
+        if rect.width > documentView.frame.width { rect.origin.x = (documentView.frame.width - rect.width) / 2 }
+        if rect.height > documentView.frame.height { rect.origin.y = (documentView.frame.height - rect.height) / 2 }
+        return rect
+    }
+}
+
 final class ZoomScrollView: NSScrollView {
     var focusHandler: (() -> Void)?
     var menuHandler: (() -> NSMenu)?
@@ -188,6 +204,13 @@ final class ZoomScrollView: NSScrollView {
         // did nothing at all, which reads as broken rather than as a limit.
         minMagnification = 0.5; maxMagnification = 12
         picture.imageScaling = .scaleProportionallyUpOrDown
+        // The clip view has to be in place before the document it centres. A fresh
+        // one does not inherit the scroll view's transparency — it draws its own
+        // background, which is white — so it is turned off on the clip view itself.
+        let clip = CentringClipView()
+        clip.drawsBackground = false
+        contentView = clip
+        drawsBackground = false
         documentView = picture
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }

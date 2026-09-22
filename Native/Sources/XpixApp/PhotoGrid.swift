@@ -43,6 +43,10 @@ struct PhotoGrid: NSViewRepresentable {
         grid.dataSource = context.coordinator; grid.delegate = context.coordinator
         context.coordinator.grid = grid
         grid.keyHandler = { context.coordinator.parent.key($0) }
+        grid.selectionChanged = { [weak grid,weak coordinator = context.coordinator] in
+            guard let grid,let coordinator else { return }
+            coordinator.publish(grid)
+        }
         grid.doubleAction = { context.coordinator.open($0) }
         grid.contextAction = { context.coordinator.menu($0) }
         scroll.documentView = grid; return scroll
@@ -86,11 +90,16 @@ struct PhotoGrid: NSViewRepresentable {
             }
             if !reload.isEmpty { grid.reloadItems(at:reload) }
         }
-        // Set last: reloadItems clears the selection of the items it rebuilds.
-        grid.selectionIndexPaths = Set((0..<count).filter { selection.contains(id(at:$0)) }.map { IndexPath(item:$0,section:0) })
+        // Set last, because reloadItems clears the selection of the items it
+        // rebuilds — but only when it actually differs. Assigning
+        // `selectionIndexPaths` discards the collection view's selection anchor,
+        // the item a ⇧-click measures its range from, and writing it back on every
+        // update left ⇧ and ⌘ both behaving like a plain click on one item.
+        let wanted = Set((0..<count).filter { selection.contains(id(at:$0)) }.map { IndexPath(item:$0,section:0) })
+        if grid.selectionIndexPaths != wanted { grid.selectionIndexPaths = wanted }
         // The filmstrip must follow a selection made anywhere else — the stage above
         // it, the grid before the view was switched, or the arrow keys.
-        if axis == .horizontal, old.selection != selection, !grid.selectionIndexPaths.isEmpty {
+        if axis == .horizontal, old.selection != selection, !wanted.isEmpty {
             grid.scrollToItems(at:grid.selectionIndexPaths,scrollPosition:.centeredHorizontally)
         }
         if old.resetToken != resetToken {
@@ -124,11 +133,11 @@ struct PhotoGrid: NSViewRepresentable {
             }
             return cell
         }
-        func collectionView(_ collectionView: NSCollectionView,didSelectItemsAt indexPaths: Set<IndexPath>) { update(collectionView) }
-        func collectionView(_ collectionView: NSCollectionView,didDeselectItemsAt indexPaths: Set<IndexPath>) { update(collectionView) }
+        func collectionView(_ collectionView: NSCollectionView,didSelectItemsAt indexPaths: Set<IndexPath>) { publish(collectionView) }
+        func collectionView(_ collectionView: NSCollectionView,didDeselectItemsAt indexPaths: Set<IndexPath>) { publish(collectionView) }
         /// Publishing an unchanged selection re-renders the whole window and, when the
         /// callback arrives inside an update pass, trips SwiftUI's publishing warning.
-        private func update(_ grid: NSCollectionView) {
+        func publish(_ grid: NSCollectionView) {
             guard !updating else { return }
             let ids = Set(grid.selectionIndexPaths.compactMap { $0.item < parent.count ? parent.id(at:$0.item) : nil })
             guard ids != parent.selection else { return }
@@ -167,6 +176,9 @@ final class KeyboardCollectionView: NSCollectionView {
     var keyHandler: ((NSEvent)->Bool)?
     var doubleAction: ((Int)->Void)?
     var contextAction: ((Int)->NSMenu?)?
+    var selectionChanged: (() -> Void)?
+    /// The item a ⇧-click measures its run from: the last one clicked without it.
+    private var anchor: Int?
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command, event.charactersIgnoringModifiers == "a" { selectAll(nil); return }
         if event.keyCode == 36 || event.charactersIgnoringModifiers == " " {
@@ -174,9 +186,26 @@ final class KeyboardCollectionView: NSCollectionView {
         }
         if keyHandler?(event) != true { super.keyDown(with:event) }
     }
+    /// ⇧-click selects everything between the last clicked item and this one, the
+    /// way Finder does. `NSCollectionView` does not do this itself — unlike
+    /// `NSTableView`, it treats every modified click as a toggle, so a ⇧-click
+    /// added one item instead of a run. ⌘-click stays the collection view's own.
     override func mouseDown(with event: NSEvent) {
+        guard let index = indexPathForItem(at:convert(event.locationInWindow,from:nil)) else {
+            super.mouseDown(with:event); return
+        }
+        let extend = event.modifierFlags.contains(.shift) && allowsMultipleSelection
+        if extend,let anchor {
+            let run = GridSelection.extending(Set(selectionIndexPaths.map(\.item)),from:anchor,to:index.item)
+            selectionIndexPaths = Set(run.map { IndexPath(item:$0,section:0) })
+            // A programmatic selection never calls the delegate, so it is announced
+            // here or the rest of the window never hears about it.
+            selectionChanged?()
+            return
+        }
         super.mouseDown(with:event)
-        if event.clickCount == 2, let index = indexPathForItem(at:convert(event.locationInWindow,from:nil)) { doubleAction?(index.item) }
+        anchor = GridSelection.anchor(after:index.item,extend:extend,previous:anchor)
+        if event.clickCount == 2 { doubleAction?(index.item) }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let index = indexPathForItem(at:convert(event.locationInWindow,from:nil)) else { return nil }

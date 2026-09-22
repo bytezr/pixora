@@ -198,6 +198,31 @@ final class LibraryTests: XCTestCase {
         let filtered = try await repo.query(query)
         XCTAssertEqual(filtered.total,0)
     }
+    func testShiftClickSelectsRunsAndKeepsWhatWasPickedOut() throws {
+        // A run forwards, and the same run backwards.
+        XCTAssertEqual(GridSelection.extending([3],from:3,to:5),[3,4,5])
+        XCTAssertEqual(GridSelection.extending([5],from:5,to:2),[2,3,4,5])
+        // Finder's rule, and the case this was written for: click 1, ⌘-click 3,
+        // ⇧-click 5 keeps the 1 instead of replacing the selection with the run.
+        XCTAssertEqual(GridSelection.extending([1,3],from:3,to:5),[1,3,4,5])
+        // Clicking the anchor itself is a run of one, not an empty selection.
+        XCTAssertEqual(GridSelection.extending([2],from:2,to:2),[2])
+        // A run can be stretched again from the same anchor, and shrunk again.
+        XCTAssertEqual(GridSelection.extending(GridSelection.extending([4],from:4,to:6),from:4,to:8),[4,5,6,7,8])
+        // Nothing selected yet still yields the run: the anchor is an item, not a
+        // selection, so a ⇧-click after a marks refresh cleared the grid works.
+        XCTAssertEqual(GridSelection.extending([],from:4,to:6),[4,5,6])
+    }
+    func testSelectionAnchorMovesOnPlainClicksOnly() throws {
+        // A plain or ⌘ click becomes the next run's start.
+        XCTAssertEqual(GridSelection.anchor(after:7,extend:false,previous:2),7)
+        // A ⇧-click leaves it, so the run can be restretched from where it began.
+        XCTAssertEqual(GridSelection.anchor(after:9,extend:true,previous:2),2)
+        // The first click in a fresh grid becomes the anchor whichever key is
+        // held, or a ⇧-click would have nothing to measure from and do nothing.
+        XCTAssertEqual(GridSelection.anchor(after:5,extend:true,previous:nil),5)
+        XCTAssertEqual(GridSelection.anchor(after:5,extend:false,previous:nil),5)
+    }
     func testClassifierMapsIdentifiersAndFacesToCategories() throws {
         // Substring matching, so a vocabulary change moves a photo rather than
         // losing it: "cityscape" has to reach 城市 without being listed itself.
