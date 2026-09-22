@@ -61,6 +61,7 @@ struct PhotoCommands: Commands {
             }
             Divider()
             Button("导出照片…") { model.exporting = true }
+
                 .disabled(model.selection.isEmpty || model.scanning || model.operating)
             Button("导出标记为 XMP 边车…") { model.exportMarks() }
                 .disabled(model.scanning || model.operating)

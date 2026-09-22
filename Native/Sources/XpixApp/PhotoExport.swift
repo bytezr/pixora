@@ -108,107 +108,135 @@ actor PhotoExportService {
     }
 }
 
-/// Live previews of every preset over the photo about to be exported, because a
-/// film preset is not something anyone can pick from a name.
-struct ExportView: View {
+/// A drawer rather than a sheet: exporting is a workspace, not a question. It
+/// slides in over the window and keeps the main window's own shape — content on
+/// the left, a settings column on the right, one status bar along the bottom —
+/// so there is no second visual language to learn. Every preset previews live,
+/// because a film preset is not something anyone can pick from a name.
+struct ExportDrawer: View {
     var model: LibraryModel
-    @Environment(\.dismiss) private var dismiss
     @State private var settings = ExportSettings()
     @State private var configuration = Configuration()
-    @State private var previews: [String:NSImage] = [:]
+    @State private var thumbnails: [String:NSImage] = [:]
+    @State private var large: NSImage?
     @State private var destination: URL?
     @State private var status = ""
     @State private var busy = false
     private var subject: Asset? { model.selected.first ?? model.assets.first }
-    private var targets: [Asset] { model.selected.isEmpty ? [] : model.selected }
+    private var targets: [Asset] { model.selected }
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            header
-            presets
-            Divider()
-            settingsRows
-            footer
+        VStack(spacing:0) {
+            HStack(spacing:0) {
+                preview
+                Divider()
+                settingsColumn
+            }
+            statusBar
         }
-        .padding(16)
-        .frame(width:720)
+        .background(ContentCanvas.color)
+        .onExitCommand { close() }
         .task {
             (settings,configuration) = model.exportConfiguration()
-            await reloadPreviews()
+            await reload()
         }
     }
-    private var header: some View {
-        HStack {
-            Text("导出 \(targets.count) 张").font(.headline)
-            Spacer()
-            Text(subject?.name ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
+    /// The content area, and like the content area it is the photo that fills it.
+    private var preview: some View {
+        ZStack {
+            ContentCanvas.color
+            if let large {
+                Image(nsImage:large).resizable().interpolation(.high).scaledToFit()
+                    .padding(ChromeMetrics.margin)
+            } else if subject == nil {
+                ContentUnavailableView("没有可导出的照片",systemImage:"square.and.arrow.up")
+            } else {
+                ProgressView()
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
-    /// The chosen preset is the one with the accent ring — the same way the
-    /// inspector marks its focused photo.
-    private var presets: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing:10) {
-                presetTile(key:"",title:"原图")
-                ForEach(FilmSimulation.presets,id:\.key) { preset in
-                    presetTile(key:preset.key,title:preset.name)
+    /// The settings column, in the sidebar's material and the sidebar's rhythm.
+    private var settingsColumn: some View {
+        VStack(alignment:.leading,spacing:0) {
+            Text("胶片预设").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .padding(.horizontal,12).frame(height:ChromeMetrics.panelHeader,alignment:.leading)
+            ScrollView {
+                VStack(spacing:8) {
+                    presetTile(key:"",title:"原图")
+                    ForEach(FilmSimulation.presets,id:\.key) { preset in
+                        presetTile(key:preset.key,title:preset.name)
+                    }
+                }.padding(.horizontal,12).padding(.bottom,8)
+            }
+            Divider()
+            VStack(alignment:.leading,spacing:8) {
+                row("水印",settings.watermark.isEmpty ? "无" : settings.watermark)
+                row("文件名",settings.filename)
+                row("输出","\(configuration.output.format == "png" ? "PNG" : "JPEG") · 质量 \(configuration.output.quality)")
+                HStack(spacing:8) {
+                    Text("目标").font(.caption).foregroundStyle(.secondary).frame(width:44,alignment:.leading)
+                    Text(destination?.lastPathComponent ?? "未选择").font(.caption)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(destination?.path ?? "未选择导出目录")
+                    Spacer(minLength:8)
+                    Button("选择…") { chooseDestination() }.controlSize(.small)
                 }
-            }.padding(.vertical,2)
-        }.frame(height:150)
+                HStack(spacing:8) {
+                    Button("显示配置文件") { model.revealExportConfiguration() }
+                    Button("重新载入") { Task { (settings,configuration) = model.exportConfiguration(); await reload() } }
+                }.controlSize(.small)
+                Text("水印、文件名与输出格式暂由配置文件管理。")
+                    .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal:false,vertical:true)
+            }.padding(12)
+        }
+        .frame(width:300)
+        .background(.regularMaterial)
     }
     private func presetTile(key: String,title: String) -> some View {
         let chosen = settings.preset == key
         return Button {
             settings.preset = key
+            Task { await reloadLarge() }
         } label: {
             VStack(spacing:4) {
                 ZStack {
                     RoundedRectangle(cornerRadius:4).fill(.quaternary)
-                    if let image = previews[key] {
-                        Image(nsImage:image).resizable().scaledToFit()
-                    } else { ProgressView().controlSize(.small) }
+                    if let image = thumbnails[key] { Image(nsImage:image).resizable().scaledToFit() }
+                    else { ProgressView().controlSize(.small) }
                 }
-                .frame(width:160,height:100)
+                .frame(height:110)
                 .overlay { if chosen { RoundedRectangle(cornerRadius:4).strokeBorder(Color.accentColor,lineWidth:2) } }
                 Text(title).font(.caption).lineLimit(1)
                     .foregroundStyle(chosen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    .frame(maxWidth:.infinity,alignment:.leading)
             }
         }.buttonStyle(.plain).help(title)
     }
-    private var settingsRows: some View {
-        VStack(alignment:.leading,spacing:6) {
-            row("水印",settings.watermark.isEmpty ? "无" : settings.watermark)
-            row("文件名",settings.filename)
-            row("输出",  "\(configuration.output.format == "png" ? "PNG" : "JPEG") · 质量 \(configuration.output.quality)")
-            HStack(spacing:8) {
-                Text("目标").font(.caption).foregroundStyle(.secondary).frame(width:44,alignment:.leading)
-                Text(destination?.path ?? "未选择").font(.caption).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength:8)
-                Button("选择…") { chooseDestination() }
-            }
-            Text("水印、文件名与输出格式暂由配置文件管理。")
-                .font(.caption2).foregroundStyle(.tertiary)
-        }
-    }
     private func row(_ title: String,_ value: String) -> some View {
-        HStack(spacing:8) {
+        HStack(alignment:.firstTextBaseline,spacing:8) {
             Text(title).font(.caption).foregroundStyle(.secondary).frame(width:44,alignment:.leading)
             Text(value).font(.caption).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             Spacer(minLength:0)
         }
     }
-    private var footer: some View {
-        HStack(spacing:10) {
-            Button("显示配置文件") { model.revealExportConfiguration() }
-            Button("重新载入配置") {
-                Task { (settings,configuration) = model.exportConfiguration(); await reloadPreviews() }
-            }
-            Spacer()
-            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+    /// The same fixed, opaque bar the main window ends with.
+    private var statusBar: some View {
+        HStack(spacing:12) {
+            Text("导出 \(targets.count) 张").monospacedDigit().fixedSize()
+            Text(subject?.name ?? "").lineLimit(1).truncationMode(.middle)
+            Spacer(minLength:8)
+            if !status.isEmpty { Text(status).lineLimit(1) }
+            Button("取消") { close() }.keyboardShortcut(.cancelAction)
             Button("导出") { export() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(busy || destination == nil || targets.isEmpty)
         }
+        .font(.caption).foregroundStyle(.secondary).controlSize(.small)
+        .padding(.horizontal,12).frame(height:34)
+        .background(StatusCanvas.color)
+    }
+    private func close() {
+        guard !busy else { return }
+        withAnimation(.smooth(duration:0.25)) { model.exporting = false }
     }
     private func chooseDestination() {
         let panel = NSOpenPanel()
@@ -216,14 +244,22 @@ struct ExportView: View {
         guard panel.runModal() == .OK else { return }
         destination = panel.url
     }
-    private func reloadPreviews() async {
+    private func reload() async {
         guard let subject else { return }
-        previews = [:]
+        thumbnails = [:]
+        await reloadLarge()
         for preset in [nil] + FilmSimulation.presets.map(Optional.init) {
-            let image = await model.exportService.preview(subject,settings:settings,preset:preset,
-                                                          configuration:configuration,pixels:480)
-            previews[preset?.key ?? ""] = image
+            thumbnails[preset?.key ?? ""] = await model.exportService.preview(
+                subject,settings:settings,preset:preset,configuration:configuration,pixels:420)
         }
+    }
+    /// The big preview is its own render: the thumbnails are too small to judge a
+    /// grain or a watermark's placement by.
+    private func reloadLarge() async {
+        guard let subject else { return }
+        let preset = settings.preset.isEmpty ? nil : try? FilmSimulation.named(settings.preset)
+        large = await model.exportService.preview(subject,settings:settings,preset:preset,
+                                                  configuration:configuration,pixels:1800)
     }
     private func export() {
         guard let destination else { return }
@@ -238,7 +274,7 @@ struct ExportView: View {
             }
             busy = false
             status = "已导出 \(report.written) 张"
-            if report.failures.isEmpty { dismiss() }
+            if report.failures.isEmpty { withAnimation(.smooth(duration:0.25)) { model.exporting = false } }
             else { model.error = "部分照片未导出：\n" + report.failures.prefix(5).joined(separator:"\n") }
         }
     }

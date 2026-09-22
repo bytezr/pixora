@@ -26,6 +26,14 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     var body: some View {
         NavigationSplitView { sidebar } detail: { detail }
+        // A drawer over the window, not a sheet: it slides in from the trailing
+        // edge and keeps the window's own layout rather than opening a small panel
+        // in the middle of it.
+        .overlay(alignment:.trailing) {
+            if model.exporting {
+                ExportDrawer(model:model).transition(.move(edge:.trailing))
+            }
+        }
         .task { await model.start() }
         .onChange(of:model.query.search) { reload() }
         .onChange(of:model.query.minimumRating) { reload() }
@@ -34,7 +42,6 @@ struct LibraryView: View {
         .onChange(of:model.query.sort) { reload() }
         .onChange(of:model.query.scope) { reload() }
         .onChange(of:model.query.tag) { reload() }
-        .sheet(isPresented:$model.exporting) { ExportView(model:model) }
         .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
             Button("移除资料库目录",role:.destructive) { if let root = pendingRemoval { model.remove(root) }; pendingRemoval = nil }
@@ -289,7 +296,9 @@ struct LibraryView: View {
             ToolbarItem(placement:.primaryAction) { viewModePicker }
             if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
             ToolbarItemGroup(placement:.primaryAction) {
-                Button { model.exporting = true } label: { Label("导出",systemImage:"square.and.arrow.up") }
+                Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
+                    Label("导出",systemImage:"square.and.arrow.up")
+                }
                     .disabled(model.selection.isEmpty || model.scanning || model.operating)
                     .help("导出所选照片：胶片预设、水印与文件名模板")
             }
