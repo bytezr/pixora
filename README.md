@@ -1,358 +1,130 @@
-# xpix
+> **原生 macOS App 原型**：新增 `Native/`，详见 [运行与能力边界](Native/README.md) 和 [产品路线](docs/NATIVE-ROADMAP.md)。iOS 延后。以下内容继续描述独立 CLI。
 
-xpix 是一个为摄影爱好者设计的图像后期处理命令行工具，使用 Go 语言开发。
+# xpix — Swift 原生版
 
-## 特性
+仅支持 **macOS 12+**，使用 Swift Package Manager 构建。摄影后期 CLI：RAW/JPEG/PNG 输入、胶片模拟、裁剪、缩放、EXIF 模板水印和 JPEG/PNG 输出。Swift 源码在 `Sources/`；原 Go 源码暂时保留作回归参照，`make build` 已改为构建 Swift。
 
-- 🎨 **调色**：亮度、对比度、饱和度调整
-- ✂️ **裁剪**：精确裁剪图像区域
-- 🖼️ **水印**：支持文字和图片水印
-- 📐 **尺寸调整**：灵活的图像缩放
+## 构建与运行
 
-## 安装
+需要 Xcode 或包含 macOS SDK 的 Command Line Tools、Swift 5.9+。首次构建需联网获取固定版本的 ArgumentParser 和 TOMLKit；具体解析版本记录于 `Package.resolved`。
 
-```bash
-# 克隆项目
-git clone https://github.com/xiaoheiwowo/xpix.git
-cd xpix
-
-# 安装依赖
-go mod download
-
-# 编译
-go build -o xpix
-
-# 或直接运行
-go run main.go
+```sh
+swift build -c release
+.build/release/xpix --help
+.build/release/xpix adjust photo.RW2 -o photo.jpg
+.build/release/xpix adjust photo.jpg -b 20 -t 10 -s 5
+.build/release/xpix adjust photo.jpg --lut NN
+.build/release/xpix process photo.RW2 --lut NEG -w 1800 \
+  --text '{{.Make}} {{.Model}} | ISO {{.ISO}}' -o result.jpg
 ```
+
+`--lut` 保留旧版优先/短路语义：选用胶片配方后，亮度、对比、饱和、曝光、色温等普通调色参数不叠加；RAW 曝光和白平衡也采用配方。若要在配方前精确调整曝光，请在 `XpixCore` 组合自定义操作；不要误以为 `--ev` 与预设会叠加。
+
+可以同时调整多个文件，复用一个 CIContext，摊薄启动成本：
+
+```sh
+.build/release/xpix adjust *.RW2 --temperature 5200
+```
+
+多个输入不能共享 `-o`。单文件默认输出 `_adjusted`、`_cropped`、`_resized`、`_watermarked` 后缀；RAW 默认转为 `.jpg`。不允许用输出路径覆盖原始输入。
+
+## RAW 支持与当前限制
+
+使用 **CIRAWFilter 真正解码**，不以嵌入 JPEG 冒充 RAW。支持范围由当前 macOS 的相机和拍摄模式决定；macOS 12 是程序底线，不代表它支持所有相机。无法解码时明确报错。
+
+已用本地样张验证：
+
+- Panasonic DC-LX100M2 `.RW2`：解码和方向处理正常，支持完整处理链。
+- Sony ILCE-7M4 本次 3504×2336 `.ARW`：可处理，但 Apple 解码会产生右边/底边异常。CPU/GPU、不同解码版本均复现。工具对此类尺寸给出提示，**没有自动裁边**；本样张画质验收未通过。
+- Fujifilm：按本轮要求暂不验收，未宣称 RAF 已验证。
+
+详见 [RAW 实测报告](docs/SWIFT-RAW-VALIDATION.md)。现无与两份 RAW 同拍的独立机内 JPEG，不能宣称色彩与直出匹配。五个预设均为初版重新标定，仍需主观确认。
+
+## 命令
+
+所有命令支持 `-c/--config`。帮助使用 `--help`，裁剪/缩放的 `-h` 保留给高度，修复旧 Go 版的帮助参数冲突。
+
+| 命令 | 参数 |
+|---|---|
+| `adjust image...` | `-b/--brightness`、`-t/--contrast`、`-s/--saturation`、`-e/--exposure`：-100…100；`--sharpen`：0…100；`--gamma`：0.1…3；`--temperature`：2000…10000 K；`--dehaze`：0…100；`--lut`；`--cube`；`-o/--output` |
+| `crop image` | `-x/--x`、`-y/--y`（默认 0）；`-w/--width`、`-h/--height` 必填；`-o` |
+| `resize image` | `-w/--width`、`-h/--height`；`-k/--keep-ratio` 默认 true，支持 `--keep-ratio=false`；`-o` |
+| `watermark image` | `-t/--text`、`--image`；`-p/--position` 默认 bottom-center；`--opacity` 默认 0.5；`-o` |
+| `info image` | 文件信息、EXIF、GPS、软件 |
+| `lut` | 稳定排序列出 NN / NEG / NCG / VV / VV2 |
+| `config init/path/show` | 创建、定位、显示 TOML 配置；init 拒绝覆盖已有文件 |
+| `process image` | adjust 的参数，另加 `--crop x,y,width,height`、`-w/-h`、`--text`、`--watermark-image`、`--position`、`--opacity`；一次解码和编码；默认 `_processed` 后缀 |
+
+RAW 专用参数：`--ev`（-10…10）、`--tint`（-150…150）、`--luminance-noise-reduction` / `--color-noise-reduction` / `--raw-sharpness` / `--raw-contrast`（0…1）、`--detail`（0…3）。不支持某选项的 RAW 会报错，JPEG/PNG 不接受这些选项。
+
+普通 `--exposure` 保留 -100…100 的 CLI 范围，原生实现映射为 -4…4 EV；`--ev` 在无预设时额外叠加。RAW 未显式指定 `--temperature` 时保留相机白平衡；JPEG/PNG 默认 6500K 中性。默认亮度/对比/饱和/锐化/去雾为 0，gamma 为 1。
+
+裁剪坐标从**左上角**计算，越界部分取交集，空区域报错。保持比例且宽高均给定时 fit，不放大小图；只给一边则按比例缩放。关闭保持比例且宽高均给定时拉伸。
+
+水印位置：top-left / top-center / top-right / bottom-left / bottom-center / bottom-right / center。文字保留旧版中心锚点，所以靠边长文字可能被裁切；可调整 margin。图片水印最大宽度为原图的 1/5，边距保留 20px。`--opacity 0` 现在表示真正透明，不再误用配置值。
 
 ## 配置
 
-xpix 支持通过配置文件管理默认参数。
-
-### 创建配置文件
-
-```bash
-# 创建默认配置文件到 ~/.config/xpix/config.toml
-xpix config init
-
-# 查看配置文件路径
-xpix config path
-
-# 查看当前配置
-xpix config show
-```
-
-### 使用自定义配置
-
-```bash
-# 使用指定的配置文件
-xpix -c ./my-config.toml watermark photo.jpg --text "© 2025"
-
-# 使用默认配置（~/.config/xpix/config.toml）
-xpix watermark photo.jpg --text "© 2025"
-```
-
-### 配置文件示例
-
-配置文件使用 TOML 格式，参考 `config.example.toml`：
+默认 `$XDG_CONFIG_HOME/xpix/config.toml`，未设置时 `~/.config/xpix/config.toml`。不自动改写既有文件。默认值统一为：
 
 ```toml
 [watermark]
-# 注意: 字体文件固定为 ~/Library/Fonts/CaskaydiaMonoNerdFont-Regular.ttf
-# 请将字体文件放置到该位置
-
-font_size = 0.033  # 字体大小（相对图像宽度）
-position = "bottom-center"  # 水印位置（默认底部居中）
+font_size = 0.01
+position = "bottom-center"
 opacity = 0.7
-color = "#FFFFFF"  # 白色
-margin = 200  # 边距（像素）
+color = "#FFFFFF"
+margin = 160
+font_name = "Helvetica"
 
 [output]
-quality = 95  # JPEG 质量
+quality = 95
 format = "auto"
 ```
 
-**字体要求：**
+字体使用 Core Text 系统字体名称及系统字体回退，支持中文和 Emoji，不依赖某个用户目录里的字体文件。水印 CLI 的 position/opacity 默认值为保持旧行为仍优先于配置；通过 XpixCore 可以传入配置值。字号、颜色、边距、字体名直接来自配置。
 
-工具使用固定字体路径：`~/Library/Fonts/CaskaydiaMonoNerdFont-Regular.ttf`
+quality 为 1…100，实际参与 JPEG 编码。format 为 auto/jpeg/jpg/png：自动命名时决定扩展名；显式 `-o` 的扩展名必须与指定格式一致，否则报错。输出统一为带 sRGB 色彩信息的 8-bit JPEG/PNG；处理阶段保留浮点。输出保留便携 EXIF/TIFF/GPS/IPTC 信息，更新尺寸和方向，移除过期 maker-note 偏移和源色彩配置。GPS 不自动删除。
 
-请确保该字体文件存在，否则水印功能无法使用。
+## 模板
 
-## 使用示例
-
-### 调整亮度、对比度
-
-```bash
-# 增加亮度
-xpix adjust photo.jpg --brightness 20
-
-# 增加对比度和饱和度
-xpix adjust photo.jpg --contrast 15 --saturation 10 -o output.jpg
-
-# 曝光和锐化
-xpix adjust photo.jpg --exposure 10 --sharpen 30
-
-# 色温调整（低于 6500K 偏暖，高于 6500K 偏冷）
-xpix adjust photo.jpg --temperature 5000  # 偏暖（日出/日落）
-xpix adjust photo.jpg --temperature 7500  # 偏冷（阴天）
-
-# 去雾
-xpix adjust photo.jpg --dehaze 50
-
-# Gamma 调整
-xpix adjust photo.jpg --gamma 1.2
-
-# 组合调整
-xpix adjust photo.jpg -b 10 -t 15 -s 20 -e 5 --sharpen 25 --dehaze 30 -o enhanced.jpg
-
-# 使用 LUT 滤镜（胶片模拟）
-xpix adjust photo.jpg --lut FL  # 怀旧负片
-xpix adjust photo.jpg --lut PROVIA  # 标准胶片
-xpix adjust photo.jpg --lut VELVIA  # 高饱和度胶片
-xpix adjust photo.jpg --lut NEG  # 富士负片 (Reala Ace)
-
-# 查看所有可用 LUT
-xpix lut
+```sh
+.build/release/xpix watermark photo.jpg \
+  --text '{{formatDateTime .DateTimeRaw "2006年01月02日"}} | {{upper .Make}} {{.Model}} | #{{nextId}}'
 ```
 
-### 调整图像尺寸
+变量：Make、Model、LensModel、DateTime、DateTimeRaw、ISO、FNumber、ExposureTime、FocalLength、ExposureBias、Width、Height、Orientation、Latitude、Longitude、Software、FileName。
 
-```bash
-# 调整宽度，保持宽高比
-xpix resize photo.jpg --width 800
+函数：formatDateTime、now、random、randomInt、nextId、currentId、upper、lower、trim、trimPrefix、trimSuffix、replace、contains、hasPrefix、hasSuffix。支持 `{{.Var}}`、`{{func arg}}`、引号/反引号字符串、括号嵌套、管道与空白裁剪。random/randomInt 保留旧版**包含上限**行为。日期使用 Go reference-time 布局的常用日期、时间、星期、时区标记。
 
-# 调整到指定尺寸（不保持宽高比）
-xpix resize photo.jpg --width 800 --height 600 --keep-ratio=false
+这不是完整 Go text/template：if/range/define、变量赋值等控制语法和未实现的格式标记不作为兼容承诺。未知表达式报错，避免静默生成错误水印。
+
+ID 存储于 `$XDG_DATA_HOME/xpix/id.json` 或 `~/.local/share/xpix/id.json`，首次读取可从旧 XDG_CONFIG_HOME / `~/.config/xpix/id.json` 迁移，兼容纯数字格式；保留旧文件。独立文件锁保护多个进程，原子替换保证写入失败不消耗计数，损坏文件报错而不归零。
+
+## 原生架构与拓展
+
+- `XpixConfig`：TOML 解析、默认值、验证。
+- `XpixCore`：ImageDocument 保留图像与元数据；Pipeline 统一解码/导出；ImageOperation 协议组合处理步骤。没有跨平台后端抽象。
+- `XpixCLI`：ArgumentParser 负责参数与命令，调用核心操作。
+- CIContext 工作格式 RGBAf、extendedLinearSRGB，处理中不生成整图中间位图。只在最终导出调用 createCGImage，配合 ImageIO 保留元数据；Core Text 仅生成局部水印位图。
+- RAW boost / shadow boost / local tone mapping / gamut mapping 显式关闭；白平衡/曝光在 RAW 解码阶段处理。Apple 默认的基线曝光与传感器降噪不等于全部已归零。
+- 新工具实现 ImageOperation 即可接入；模板通过 `Template.functions` 注册函数；`.cube` 由 CIColorCubeWithColorSpace 执行，支持 2…64 阶 3D 数据和 DOMAIN_MIN/MAX，当前声明为**线性 sRGB LUT**，不是任意相机 log LUT 的自动色彩管理器。
+
+滤镜自身可能在感知域做艺术处理，因此不宣称所有算子内部均为物理线性。去雾是对比/饱和近似，不是物理大气反演。五个胶片预设保留作者视觉意图，参数与旧版不数值等价；随机纹理颗粒替代旧版规则斜纹，原生降噪替代高斯模糊。
+
+## 验证与视觉回归
+
+```sh
+swift test
+swift build -c release
+python3 scripts/integration.py
+XPIX_RAW_DIR=/path/to/RAW python3 scripts/integration.py
+python3 scripts/visual-review.py /path/to/test_images --raw /path/to/RAW
 ```
 
-### 裁剪图像
+集成测试自动生成图像，不依赖私有素材；macOS CI 运行构建、单元测试和集成测试。RAW 与视觉检查使用本地素材，不上传到 CI。视觉页生成于 `artifacts/swift-review/index.html`（大图不入 Git）；旧版参照通过 `scripts/go-golden.sh` 采集。
 
-```bash
-# 从 (100, 100) 开始裁剪 500x500 的区域
-xpix crop photo.jpg --x 100 --y 100 --width 500 --height 500
-```
-
-### 添加水印
-
-```bash
-# 添加文字水印（使用配置文件设置）
-xpix watermark photo.jpg --text "© 2025 MyName"
-
-# 添加中文水印
-xpix watermark photo.jpg --text "版权所有 © 2025"
-
-# 添加 Emoji 水印 🎨
-xpix watermark photo.jpg --text "📸 My Photo 2025 ✨"
-
-# 添加文字水印（自定义位置和透明度）
-xpix watermark photo.jpg --text "© 2025" --position bottom-center --opacity 0.7
-
-# 添加图片水印
-xpix watermark photo.jpg --image logo.png --position top-left
-```
-
-### 查看图像信息
-
-```bash
-# 显示图像的 EXIF 元数据
-xpix info photo.jpg
-```
-
-## 命令参考
-
-### 全局参数
-
-| 参数 | 简写 | 说明 |
-|------|------|------|
-| `--config` | `-c` | 配置文件路径（默认: `~/.config/xpix/config.toml`） |
-| `--help` | `-h` | 显示帮助信息 |
-| `--version` | `-v` | 显示版本信息 |
-
-### `xpix config`
-
-配置文件管理。
-
-**子命令：**
-- `xpix config init` - 创建默认配置文件
-- `xpix config path` - 显示配置文件路径
-- `xpix config show` - 显示当前配置
-
-### `xpix lut`
-
-列出所有可用的 LUT 滤镜模板。
-
-**使用示例：**
-```bash
-xpix lut  # 查看所有可用 LUT
-```
-
-### `xpix info`
-
-显示图像元数据信息。
-
-| 参数 | 说明 |
-|------|------|
-| `[image]` | 图像文件路径 |
-
-显示内容包括：
-- 📁 文件信息（文件名、大小、修改时间）
-- 📷 EXIF 元数据（相机型号、拍摄参数、镜头信息）
-- 📍 GPS 位置信息（如果有）
-
-### `xpix adjust`
-
-调整图像的亮度、对比度、饱和度等参数。
-
-| 参数 | 简写 | 说明 | 范围 |
-|------|------|------|------|
-| `--brightness` | `-b` | 亮度调整 | -100 到 100 |
-| `--contrast` | `-t` | 对比度调整 | -100 到 100 |
-| `--saturation` | `-s` | 饱和度调整 | -100 到 100 |
-| `--exposure` | `-e` | 曝光调整 | -100 到 100 |
-| `--sharpen` | - | 锐化强度 | 0 到 100 |
-| `--gamma` | - | Gamma 调整 | 0.1 到 3.0 |
-| `--temperature` | - | 色温调整（开尔文） | 2000-10000（6500 为标准日光） |
-| `--dehaze` | - | 去雾强度 | 0 到 100 |
-| `--lut` | - | 应用预设 LUT 滤镜 | FL, NN, VV, VV2 等 |
-
-**色温参考：**
-- 2000-3000K：暖光（烛光、日出/日落）
-- 4000-5000K：中性偏暖（家用灯泡）
-- 5500-6500K：标准日光（6500K 为默认值）
-- 7000-8000K：阴天
-- 9000-10000K：冷光（阴影区域）
-| `--output` | `-o` | 输出文件路径 | - |
-
-### `xpix resize`
-
-调整图像尺寸。
-
-| 参数 | 简写 | 说明 |
-|------|------|------|
-| `--width` | `-w` | 目标宽度 |
-| `--height` | `-h` | 目标高度 |
-| `--keep-ratio` | `-k` | 保持宽高比（默认: true） |
-| `--output` | `-o` | 输出文件路径 |
-
-### `xpix crop`
-
-裁剪图像。
-
-| 参数 | 简写 | 说明 |
-|------|------|------|
-| `--x` | `-x` | 裁剪起始 X 坐标 |
-| `--y` | `-y` | 裁剪起始 Y 坐标 |
-| `--width` | `-w` | 裁剪宽度（必需） |
-| `--height` | `-h` | 裁剪高度（必需） |
-| `--output` | `-o` | 输出文件路径 |
-
-### `xpix watermark`
-
-添加文字或图片水印。
-
-| 参数 | 简写 | 说明 |
-|------|------|------|
-| `--text` | `-t` | 文字水印内容 |
-| `--image` | - | 图片水印路径 |
-| `--position` | `-p` | 水印位置（默认: bottom-right） |
-| `--opacity` | - | 水印透明度 0-1（默认: 0.5） |
-| `--output` | `-o` | 输出文件路径 |
-
-支持的位置：`top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`, `center`
-
-## 项目结构
-
-```
-xpix/
-├── main.go                 # 程序入口
-├── go.mod                  # 依赖管理
-├── cmd/                    # 命令行命令
-│   ├── root.go            # 根命令
-│   ├── adjust.go          # 调色命令
-│   ├── resize.go          # 尺寸调整命令
-│   ├── crop.go            # 裁剪命令
-│   └── watermark.go       # 水印命令
-└── internal/              # 内部包
-    └── processor/         # 图像处理逻辑
-        ├── adjust.go      # 调色处理
-        ├── resize.go      # 尺寸调整处理
-        ├── crop.go        # 裁剪处理
-        └── watermark.go   # 水印处理
-```
-
-## 扩展指南
-
-### 添加新命令
-
-1. 在 `cmd/` 目录下创建新的命令文件（如 `filter.go`）
-2. 在 `internal/processor/` 下实现处理逻辑
-3. 在命令的 `init()` 函数中注册到 `rootCmd`
-
-示例：
-
-```go
-// cmd/filter.go
-package cmd
-
-import (
-    "github.com/spf13/cobra"
-    "github.com/xiaoheiwowo/xpix/internal/processor"
-)
-
-var filterCmd = &cobra.Command{
-    Use:   "filter [image]",
-    Short: "应用滤镜",
-    RunE: func(cmd *cobra.Command, args []string) error {
-        // 实现逻辑
-        return processor.ApplyFilter(args[0], output, opts)
-    },
-}
-
-func init() {
-    rootCmd.AddCommand(filterCmd)
-}
-```
-
-## 特性说明
-
-### Unicode 和 Emoji 支持
-
-xpix 完全支持 Unicode 字符和 Emoji 表情水印：
-
-```bash
-# 中文水印
-xpix watermark photo.jpg --text "我的照片 © 2025"
-
-# 日文水印
-xpix watermark photo.jpg --text "私の写真 © 2025"
-
-# Emoji 水印
-xpix watermark photo.jpg --text "📸 Travel 2025 ✈️🌍"
-
-# 混合使用
-xpix watermark photo.jpg --text "🎨 作品集 2025 ©️ Artist"
-```
-
-**字体要求：**
-
-请将字体文件放置到固定位置：
-
-```bash
-~/Library/Fonts/CaskaydiaMonoNerdFont-Regular.ttf
-```
-
-该字体支持完整的 Unicode 字符和 Emoji 表情。
-
-## 依赖
-
-- [cobra](https://github.com/spf13/cobra) - CLI 框架
-- [imaging](https://github.com/disintegration/imaging) - 图像处理库
-- [gg](https://github.com/fogleman/gg) - 2D 图形绘制（用于文字水印）
-- [toml](https://github.com/BurntSushi/toml) - TOML 配置文件解析
-- [goexif](https://github.com/rwcarlsen/goexif) - EXIF 元数据读取
+具体通过项、限制与待主观验收项见 [交付检查表](docs/SWIFT-DELIVERY.md)。
 
 ## License
 
-MIT
-
+MIT，见 [LICENSE](LICENSE)。依赖各自许可证不变。

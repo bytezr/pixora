@@ -1,0 +1,211 @@
+import XCTest
+import SQLite3
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+@testable import PhotoLibrary
+
+final class LibraryTests: XCTestCase {
+    private func sandbox() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("xpix-library-\(UUID())")
+        try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+        addTeardownBlock { try? FileManager.default.removeItem(at:url) }; return url
+    }
+    private func fixture(_ url: URL) throws {
+        let space = CGColorSpace(name:CGColorSpace.displayP3)!
+        let context = CGContext(data:nil,width:80,height:60,bitsPerComponent:8,bytesPerRow:0,space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(colorSpace:space,components:[0.8,0.2,0.1,1])!); context.fill(CGRect(x:0,y:0,width:80,height:60))
+        let destination = CGImageDestinationCreateWithURL(url as CFURL,UTType.jpeg.identifier as CFString,1,nil)!
+        CGImageDestinationAddImage(destination,context.makeImage()!,[kCGImagePropertyOrientation:6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+    func testPersistenceRenameMissingAndRestore() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let original = photos.appendingPathComponent("first.jpg"); try fixture(original)
+        let originalBytes = try Data(contentsOf:original)
+        let db = base.appendingPathComponent("index.sqlite")
+        let repository = try PhotoRepository(url:db); let root = try await repository.addRoot(photos)
+        let indexer = PhotoIndexer(repository:repository)
+        try await indexer.scan(root) { _ in }
+        let firstPage = try await repository.query(PhotoQuery())
+        let first = try XCTUnwrap(firstPage.assets.first)
+        try await repository.mark(ids:[first.id],rating:5,flag:1,label:3)
+        let moved = photos.appendingPathComponent("renamed.jpg"); try FileManager.default.moveItem(at:original,to:moved)
+        try await indexer.scan(root) { _ in }
+        let renamedPage = try await repository.query(PhotoQuery())
+        let renamed = try XCTUnwrap(renamedPage.assets.first)
+        XCTAssertEqual(renamed.id,first.id); XCTAssertEqual(renamed.rating,5); XCTAssertEqual(renamed.flag,1); XCTAssertEqual(renamed.label,3); XCTAssertEqual(renamed.name,"renamed.jpg")
+        let outside = base.appendingPathComponent("outside.jpg"); try FileManager.default.moveItem(at:moved,to:outside)
+        try await indexer.scan(root) { _ in }
+        let missing = try await repository.query(PhotoQuery()); XCTAssertTrue(missing.assets[0].missing)
+        try FileManager.default.moveItem(at:outside,to:moved)
+        try await indexer.scan(root) { _ in }
+        let reopened = try PhotoRepository(url:db)
+        var query = PhotoQuery(); query.minimumRating = 4; query.flag = 1; query.label = 3
+        let restored = try await reopened.query(query)
+        XCTAssertEqual(restored.total,1); XCTAssertFalse(restored.assets[0].missing); XCTAssertEqual(restored.assets[0].id,first.id)
+        XCTAssertEqual(try Data(contentsOf:moved),originalBytes)
+        try await repository.removeRoot(root.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath:moved.path))
+    }
+    func testThumbnailOrientationAndColorSpaceCache() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let url = photos.appendingPathComponent("portrait.jpg"); try fixture(url)
+        let repository = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")); let root = try await repository.addRoot(photos)
+        let asset = try PhotoIndexer.read(url,root:root)
+        let cacheURL = base.appendingPathComponent("cache")
+        let service = try ThumbnailService(directory:cacheURL)
+        let image = try await service.image(for:asset,pixels:512)
+        XCTAssertEqual(image.width,60); XCTAssertEqual(image.height,80)
+        XCTAssertEqual(image.colorSpace?.name,CGColorSpace.displayP3)
+        let fresh = try ThumbnailService(directory:cacheURL)
+        let cached = try await fresh.image(for:asset,pixels:512)
+        XCTAssertEqual(cached.width,image.width); XCTAssertEqual(cached.colorSpace?.name,image.colorSpace?.name)
+    }
+    func testPaginationAndTenThousandIndex() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let url = photos.appendingPathComponent("template.jpg"); try fixture(url)
+        let repository = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")); let root = try await repository.addRoot(photos)
+        let original = try PhotoIndexer.read(url,root:root)
+        let start = Date()
+        for batch in 0..<100 {
+            var assets: [Asset] = []
+            for index in 0..<100 { var a = original; let n = batch * 100 + index; a.id = "asset-\(n)"; a.identity = "fixture-\(n)"; a.path = photos.appendingPathComponent(String(format:"photo-%05d.jpg",n)).path; assets.append(a) }
+            try await repository.ingest(assets,token:"test")
+        }
+        let queryStart = Date(); let page1 = try await repository.query(PhotoQuery()); let page2 = try await repository.query(PhotoQuery(),offset:300)
+        XCTAssertEqual(page1.total,10000); XCTAssertEqual(page1.assets.count,300); XCTAssertTrue(Set(page1.assets.map(\.id)).isDisjoint(with:Set(page2.assets.map(\.id))))
+        print("BENCHMARK synthetic 10000 rows: write=\(queryStart.timeIntervalSince(start))s two-pages=\(Date().timeIntervalSince(queryStart))s")
+        do { try await repository.mark(ids:["asset-1"],rating:6); XCTFail("invalid rating accepted") } catch {}
+        let unchanged = try await repository.query(PhotoQuery()); XCTAssertTrue(unchanged.assets.allSatisfy { $0.rating == 0 })
+    }
+    func testParentRenameAndCoordinatedMovePreserveAnnotations() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        let target = base.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        try FileManager.default.createDirectory(at:target,withIntermediateDirectories:true)
+        let file = photos.appendingPathComponent("sample.jpg"); try fixture(file)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos); let targetRoot = try await repo.addRoot(target)
+        let indexer = PhotoIndexer(repository:repo); try await indexer.scan(root) { _ in }
+        let before = try await repo.query(PhotoQuery()).assets[0]
+        try await repo.mark(ids:[before.id],rating:4,flag:-1,label:5)
+        let renamed = base.appendingPathComponent("renamed-parent")
+        try FileManager.default.moveItem(at:photos,to:renamed)
+        try await indexer.scan(root) { _ in }
+        let after = try await repo.query(PhotoQuery()).assets[0]
+        XCTAssertEqual(after.id,before.id); XCTAssertEqual(after.rating,4); XCTAssertEqual(after.url.resolvingSymlinksInPath(),renamed.appendingPathComponent("sample.jpg").resolvingSymlinksInPath())
+        let operations = PhotoFileOperations(repository:repo)
+        try await operations.move(after,to:target.appendingPathComponent("moved.jpg"),root:targetRoot)
+        let moved = try await repo.query(PhotoQuery()).assets[0]
+        XCTAssertEqual(moved.id,before.id); XCTAssertEqual(moved.flag,-1); XCTAssertEqual(moved.label,5); XCTAssertEqual(moved.rootID,targetRoot.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath:moved.path))
+    }
+    func testCancelledScanNeverMarksExistingFilesMissing() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")); let root = try await repo.addRoot(photos)
+        for i in 0..<1000 { try fixture(photos.appendingPathComponent("\(i).jpg")) }
+        let indexer = PhotoIndexer(repository:repo); try await indexer.scan(root) { _ in }
+        let task = Task {
+            try await indexer.scan(root) { progress in
+                if !progress.complete { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do { try await task.value; XCTFail("Expected cancellation") } catch is CancellationError {} catch { throw error }
+        let page = try await repo.query(PhotoQuery()); XCTAssertEqual(page.total,1000); XCTAssertFalse(page.assets.contains(where: \.missing))
+    }
+    func testBatchMarksPersistWithoutChangingUnselectedAssets() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        for i in 0..<3 { try fixture(photos.appendingPathComponent("\(i).jpg")) }
+        let database = base.appendingPathComponent("db.sqlite")
+        let repo = try PhotoRepository(url:database); let root = try await repo.addRoot(photos)
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        let originals = try await repo.query(PhotoQuery()).assets
+        let selected = Set(originals.prefix(2).map(\.id))
+        try await repo.mark(ids:selected,rating:5,flag:1,label:4)
+        let reopened = try PhotoRepository(url:database)
+        var filter = PhotoQuery(); filter.minimumRating = 5; filter.flag = 1; filter.label = 4
+        let marked = try await reopened.query(filter)
+        XCTAssertEqual(Set(marked.assets.map(\.id)),selected)
+        try await repo.mark(ids:selected,rating:0)
+        let cleared = try await reopened.query(PhotoQuery()).assets
+        for asset in cleared {
+            XCTAssertEqual(asset.rating,0)
+            XCTAssertEqual(asset.flag,selected.contains(asset.id) ? 1 : 0)
+            XCTAssertEqual(asset.label,selected.contains(asset.id) ? 4 : 0)
+        }
+    }
+    func testDirectoryQueryDoesNotIncludeDescendantsAndListsEmptyFolders() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        let child = photos.appendingPathComponent("child")
+        let empty = photos.appendingPathComponent("empty")
+        let grandchild = child.appendingPathComponent("grandchild")
+        for directory in [photos,child,empty,grandchild] { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true) }
+        try fixture(photos.appendingPathComponent("root.jpg"))
+        try fixture(child.appendingPathComponent("child.jpg"))
+        try fixture(grandchild.appendingPathComponent("deep.jpg"))
+        try FileManager.default.createSymbolicLink(at:photos.appendingPathComponent("loop"),withDestinationURL:photos)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos); let access = try FolderAccess(root:root)
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        var query = PhotoQuery(); query.rootID = root.id; query.directory = access.url.path
+        let first = try await repo.query(query)
+        XCTAssertEqual(first.assets.map(\.name),["root.jpg"])
+        let browser = DirectoryBrowser()
+        let folders = try await browser.children(of:BrowserFolder(rootID:root.id,path:access.url.path))
+        XCTAssertEqual(folders.map(\.name),["child","empty"])
+        query.directory = folders.first!.path
+        let second = try await repo.query(query)
+        XCTAssertEqual(second.assets.map(\.name),["child.jpg"])
+        query.search = "deep"
+        let localSearch = try await repo.query(query); XCTAssertEqual(localSearch.total,0)
+        query.directory = folders.last!.path; query.search = ""
+        let emptyPage = try await repo.query(query); XCTAssertEqual(emptyPage.total,0)
+    }
+    func testVersionOneMigrationPreservesMarksAndAddsDirectoryQuery() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        try fixture(photos.appendingPathComponent("sample.jpg"))
+        let database = base.appendingPathComponent("db.sqlite")
+        let repo = try PhotoRepository(url:database); let root = try await repo.addRoot(photos)
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        let asset = try await repo.query(PhotoQuery()).assets[0]
+        try await repo.mark(ids:[asset.id],rating:4,flag:1,label:2)
+        var db: OpaquePointer?; XCTAssertEqual(sqlite3_open(database.path,&db),SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db,"DROP INDEX asset_directory; ALTER TABLE assets DROP COLUMN parent_path; PRAGMA user_version=1;",nil,nil,nil),SQLITE_OK)
+        sqlite3_close(db)
+        let upgraded = try PhotoRepository(url:database)
+        var query = PhotoQuery(); query.rootID = root.id; query.directory = asset.url.deletingLastPathComponent().path
+        let result = try await upgraded.query(query)
+        XCTAssertEqual(result.total,1); XCTAssertEqual(result.assets[0].id,asset.id)
+        XCTAssertEqual(result.assets[0].rating,4); XCTAssertEqual(result.assets[0].flag,1); XCTAssertEqual(result.assets[0].label,2)
+        let reopened = try PhotoRepository(url:database)
+        let again = try await reopened.query(query); XCTAssertEqual(again.assets[0].id,asset.id)
+    }
+    func testProvidedRAWEmbeddedPreviews() async throws {
+        guard let directory = ProcessInfo.processInfo.environment["XPIX_RAW_DIR"] else { throw XCTSkip("Set XPIX_RAW_DIR to validate private Sony/Panasonic fixtures") }
+        let base = try sandbox(); let repository = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repository.addRoot(URL(fileURLWithPath:directory))
+        let indexer = PhotoIndexer(repository:repository); try await indexer.scan(root) { _ in }
+        let assets = try await repository.query(PhotoQuery()).assets
+        XCTAssertEqual(assets.count,2)
+        let service = try ThumbnailService(directory:base.appendingPathComponent("cache"))
+        for asset in assets {
+            let start = Date(); let thumbnail = try await service.image(for:asset,pixels:512)
+            let preview = try await service.image(for:asset,pixels:4096)
+            XCTAssertGreaterThan(thumbnail.width,0); XCTAssertGreaterThan(preview.width,0)
+            print("RAW \(asset.name): thumb=\(thumbnail.width)x\(thumbnail.height) preview=\(preview.width)x\(preview.height) total=\(Date().timeIntervalSince(start))s")
+            if let output = ProcessInfo.processInfo.environment["XPIX_PREVIEW_OUTPUT"] {
+                try FileManager.default.createDirectory(atPath:output,withIntermediateDirectories:true)
+                let url = URL(fileURLWithPath:output).appendingPathComponent(asset.name + ".jpg")
+                let dest = CGImageDestinationCreateWithURL(url as CFURL,UTType.jpeg.identifier as CFString,1,nil)!
+                CGImageDestinationAddImage(dest,preview,nil); XCTAssertTrue(CGImageDestinationFinalize(dest))
+            }
+        }
+    }
+}

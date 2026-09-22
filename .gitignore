@@ -36,3 +36,21 @@ test_images/
 *.jpeg
 *.gif
 
+
+# Local visual regression artifacts (large source-derived images)
+/artifacts/
+
+.build/
+.swiftpm/
+
+# Native Xcode user state
+**/xcuserdata/
+**/*.xcuserstate
+
+# Keep reviewed native design assets despite the general image ignore rule
+!Native/Design/*.png
+
+# Selected native application icon assets
+!Native/Resources/Assets.xcassets/AppIcon.appiconset/*.png
+
+!Native/Resources/XpixDockIcon.png

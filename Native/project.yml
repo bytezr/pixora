@@ -1,0 +1,34 @@
+name: XpixNative
+options:
+  deploymentTarget:
+    macOS: '14.0'
+packages:
+  PhotoLibrary:
+    path: .
+targets:
+  XpixNative:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/XpixApp
+      - Resources
+    dependencies:
+      - package: PhotoLibrary
+        product: PhotoLibrary
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.xpix.native
+        PRODUCT_NAME: Xpix
+        MARKETING_VERSION: 0.2.0
+        CURRENT_PROJECT_VERSION: 2
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: '5.0'
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
+        CODE_SIGN_IDENTITY: '-'
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_USER_SELECTED_FILES: readwrite
+        CODE_SIGN_ENTITLEMENTS: Xpix.entitlements
+    scheme:
+      testTargets: []

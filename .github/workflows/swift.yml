@@ -1,0 +1,17 @@
+name: Swift macOS
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release
+        run: swift build -c release
+      - name: Unit tests
+        run: swift test
+      - name: CLI integration
+        run: python3 scripts/integration.py
+      - name: Native library tests
+        run: swift test --package-path Native
+      - name: Native macOS app
+        run: xcodebuild -project Native/XpixNative.xcodeproj -scheme XpixNative -configuration Release CODE_SIGNING_ALLOWED=NO build
