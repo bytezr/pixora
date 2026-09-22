@@ -16,37 +16,17 @@ struct PreviewView: View {
     @State private var actualSize = false
     @State private var systemPreview = true
     var body: some View {
-        VStack(spacing:0) {
-            HStack {
-                Button { dismiss() } label: { Image(systemName:"xmark") }.keyboardShortcut(.cancelAction)
-                Text(asset.name).font(.headline)
-                Spacer()
-                Button("上一张",action:previous).keyboardShortcut(.leftArrow,modifiers:[])
-                Button("下一张",action:next).keyboardShortcut(.rightArrow,modifiers:[])
-                Picker("预览方式",selection:$systemPreview) {
-                    Text("系统预览").tag(true)
-                    Text("内嵌预览").tag(false)
-                }.frame(width:150)
-                if !systemPreview { Picker("缩放",selection:$actualSize) { Text("适合窗口").tag(false); Text("预览 100%").tag(true) }.pickerStyle(.segmented).frame(width:200) }
-            }.padding()
-            if systemPreview { SystemImagePreview(url:asset.url).frame(maxWidth:.infinity,maxHeight:.infinity) }
-            else if let image { ZoomImage(image:image,actualSize:actualSize).frame(maxWidth:.infinity,maxHeight:.infinity) }
-            else if let error { ContentUnavailableView("无法预览",systemImage:"photo.badge.exclamationmark",description:Text(error)) }
-            else { Spacer(); ProgressView(); Spacer() }
-            HStack {
-                if selectionCount > 1 { Text("标记所选 \(selectionCount) 张").font(.caption) }
-                ForEach(0...5,id:\.self) { value in
-                    Button(value == 0 ? "无评分" : "\(value)★") { mark(value,nil) }
-                        .keyboardShortcut(KeyEquivalent(Character(String(value))),modifiers:.command)
-                        .tint(asset.rating == value ? .accentColor : .secondary)
+        // Same shape as the main window: content underneath, Liquid Glass controls
+        // floating over it, so the preview reads as one of the system's own.
+        ZStack {
+            previewContent.frame(maxWidth:.infinity,maxHeight:.infinity)
+            GlassGroup(spacing:0) {
+                VStack(spacing:0) {
+                    topBar
+                    Spacer(minLength:0)
+                    bottomBar
                 }
-                Divider().frame(height:18)
-                Button("保留 P") { mark(nil,1) }.keyboardShortcut("p",modifiers:[])
-                Button("拒绝 X") { mark(nil,-1) }.keyboardShortcut("x",modifiers:[])
-                Button("清除 U") { mark(nil,0) }.keyboardShortcut("u",modifiers:[])
-                Spacer()
-                Text(systemPreview ? "Quick Look · 系统预览" : "内嵌预览图 · 双指缩放").font(.caption).foregroundStyle(.secondary)
-            }.controlSize(.small).padding(10)
+            }
         }.frame(minWidth:900,minHeight:650)
         .task(id:asset.id + String(systemPreview)) {
             guard !systemPreview else { image = nil; error = nil; return }
@@ -54,6 +34,57 @@ struct PreviewView: View {
             do { let cg = try await service.image(for:asset,pixels:4096); if !Task.isCancelled { image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) } }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
+    }
+    @ViewBuilder private var previewContent: some View {
+        if systemPreview { SystemImagePreview(url:asset.url) }
+        else if let image { ZoomImage(image:image,actualSize:actualSize) }
+        else if let error { ContentUnavailableView("无法预览",systemImage:"photo.badge.exclamationmark",description:Text(error)) }
+        else { ProgressView() }
+    }
+    private var topBar: some View {
+        HStack(spacing:12) {
+            Button { dismiss() } label: { Image(systemName:"xmark") }
+                .keyboardShortcut(.cancelAction).help("关闭 Esc").accessibilityLabel("关闭预览")
+            Text(asset.name).font(.headline).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength:8)
+            Button("上一张",action:previous).keyboardShortcut(.leftArrow,modifiers:[])
+            Button("下一张",action:next).keyboardShortcut(.rightArrow,modifiers:[])
+            Picker("预览方式",selection:$systemPreview) {
+                Text("系统预览").tag(true)
+                Text("内嵌预览").tag(false)
+            }.labelsHidden().frame(width:140)
+            if !systemPreview {
+                Picker("缩放",selection:$actualSize) { Text("适合窗口").tag(false); Text("预览 100%").tag(true) }
+                    .pickerStyle(.segmented).labelsHidden().frame(width:176)
+            }
+        }.controlSize(.small).padding(.horizontal,14).frame(height:38)
+            .glassBar(Capsule())
+            .padding(.horizontal,12).padding(.top,12)
+    }
+    private var bottomBar: some View {
+        // Ratings and flags are told apart by the gap between the groups, not by a rule.
+        HStack(spacing:14) {
+            if selectionCount > 1 { Text("标记作用于所选 \(selectionCount) 张").font(.caption).foregroundStyle(.secondary) }
+            HStack(spacing:4) {
+                ForEach(0...5,id:\.self) { value in
+                    // With several photos selected the marks are written to all of them,
+                    // so highlighting this one photo's rating would state a shared value
+                    // the selection does not have.
+                    Button(value == 0 ? "无评分" : "\(value)★") { mark(value,nil) }
+                        .keyboardShortcut(KeyEquivalent(Character(String(value))),modifiers:.command)
+                        .tint(selectionCount == 1 && asset.rating == value ? .accentColor : .secondary)
+                }
+            }
+            HStack(spacing:4) {
+                Button("保留 P") { mark(nil,1) }.keyboardShortcut("p",modifiers:[])
+                Button("拒绝 X") { mark(nil,-1) }.keyboardShortcut("x",modifiers:[])
+                Button("清除 U") { mark(nil,0) }.keyboardShortcut("u",modifiers:[])
+            }
+            Spacer(minLength:8)
+            Text(systemPreview ? "Quick Look · 系统预览" : "内嵌预览图 · 双指缩放").font(.caption).foregroundStyle(.secondary)
+        }.controlSize(.small).padding(.horizontal,14).frame(height:38)
+            .glassBar(Capsule())
+            .padding(.horizontal,12).padding(.bottom,12)
     }
 }
 /// Quick Look owns loading, color management and the native preview controls.

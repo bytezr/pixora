@@ -2,82 +2,45 @@ import AppKit
 import SwiftUI
 import QuickLookThumbnailing
 
-/// Uses the system sidebar material so accessibility and window activation remain native.
-struct NavigatorMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
-        return view
-    }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+/// The work surface is a plain content canvas — white in light appearance, near-black
+/// in dark. Photos are judged against it, so it stays opaque while the chrome floating
+/// above it is glass.
+enum ContentCanvas {
+    static var color: Color { Color(nsColor:.textBackgroundColor) }
 }
 
-/// A draggable selection lens backed by the system Liquid Glass renderer.
-struct NavigatorTabs: View {
-    @Binding var selection: Int
-    @Namespace private var glassNamespace
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var dragX: CGFloat?
-    private let symbols = ["folder", "magnifyingglass", "line.3.horizontal.decrease.circle"]
-    private let titles = ["文件夹导航", "搜索导航", "筛选导航"]
-    var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width / 3
-            let center = min(geometry.size.width - width / 2, max(width / 2, dragX ?? (CGFloat(selection) + 0.5) * width))
-            ZStack(alignment:.leading) {
-                Capsule().fill(.primary.opacity(0.045))
-                selectionLayer(width:width,center:center)
-                    .allowsHitTesting(false)
-                HStack(spacing:0) {
-                    ForEach(0..<3) { index in
-                        Button { select(index) } label: {
-                            Image(systemName:symbols[index]).font(.system(size:13,weight:.medium))
-                                .foregroundStyle(selection == index ? .primary : .secondary)
-                                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain).help(titles[index]).accessibilityLabel(titles[index])
-                            .accessibilityAddTraits(selection == index ? [.isSelected] : [])
-                    }
-                }
-            }.contentShape(Capsule())
-                .simultaneousGesture(DragGesture(minimumDistance:0)
-                    .updating($dragX) { value, state, _ in state = value.location.x }
-                    .onEnded { value in select(min(2,max(0,Int(value.location.x / width)))) })
-                .animation(reduceMotion || dragX != nil ? nil : .snappy(duration:0.22),value:selection)
-                .accessibilityElement(children:.contain)
-                .accessibilityLabel("导航功能切换")
-        }.frame(height:30)
-    }
-    @ViewBuilder private func selectionLayer(width: CGFloat, center: CGFloat) -> some View {
+/// The status bar is chrome, not canvas: an opaque window background, so no photo
+/// ever shows through the counts.
+enum StatusCanvas {
+    static var color: Color { Color(nsColor:.windowBackgroundColor) }
+}
+
+/// Liquid Glass on macOS 26+, the system material on macOS 14/15. Every call site
+/// goes through here so there is exactly one availability check to audit.
+private struct GlassBackground<S: Shape>: ViewModifier {
+    let shape: S
+    func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing:0) {
-                HStack(spacing:0) {
-                    ForEach(0..<3) { index in
-                        ZStack {
-                            Color.clear
-                            if selection == index {
-                                Capsule().fill(.clear)
-                                    .frame(width:width - 4,height:26)
-                                    .glassEffect(.regular.interactive(),in:.capsule)
-                                    .glassEffectID("navigator-selection",in:glassNamespace)
-                                    .glassEffectTransition(.matchedGeometry)
-                                    .scaleEffect(dragX == nil || reduceMotion ? 1 : 1.35)
-                                    .offset(x:center - (CGFloat(index) + 0.5) * width)
-                            }
-                        }.frame(width:width,height:30)
-                    }
-                }
-            }
-            .animation(reduceMotion ? nil : .spring(response:0.25,dampingFraction:0.7),value:dragX != nil)
+            content.glassEffect(.regular,in:shape)
         } else {
-            Capsule().fill(.regularMaterial)
-                .frame(width:width - 4,height:26)
-                .offset(x:center - width / 2 + 2)
+            content.background(.regularMaterial,in:shape)
         }
     }
-    private func select(_ index: Int) { selection = index }
+}
+
+/// Sibling glass elements must share a container so the system merges and animates
+/// them as one instead of stacking independent effects.
+struct GlassGroup<Content: View>: View {
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: Content
+    var body: some View {
+        if #available(macOS 26.0, *) { GlassEffectContainer(spacing:spacing) { content } }
+        else { content }
+    }
+}
+
+extension View {
+    func glassBar<S: Shape>(_ shape: S) -> some View { modifier(GlassBackground(shape:shape)) }
 }
 
 struct SystemFolderIcon: View {
@@ -112,5 +75,64 @@ struct SystemFolderIcon: View {
         } catch {
             return NSWorkspace.shared.icon(forFile:path)
         }
+    }
+}
+
+/// The floating bars overlay the grid, so their heights are also the scroll view's
+/// content insets. One definition keeps the photos from hiding under the glass.
+enum ChromeMetrics {
+    static let margin: CGFloat = 12
+    static let gap: CGFloat = 8
+    static let markingHeight: CGFloat = 34
+    /// The status bar is fixed below the content, not floating over it, so it only
+    /// has to be tall enough for one line of text and the mini slider.
+    static let statusHeight: CGFloat = 24
+    /// Height of the gallery's filmstrip: one row of cells plus the section inset.
+    static let filmstripThumbnail: CGFloat = 84
+    static var filmstrip: CGFloat { filmstripThumbnail + 28 + 16 }
+    static var top: CGFloat { gap + markingHeight + gap }
+    /// Only the marking bar floats now; nothing overlaps the bottom of the grid.
+    static var bottom: CGFloat { gap }
+    /// The sidebar's stacked panels. Fixed heights: a panel that grew with the
+    /// selection would shove the folder tree every time a photo was clicked.
+    static let panelHeader: CGFloat = 28
+    static let infoPanel: CGFloat = 216
+    /// The curve plus the mini channel picker under it.
+    static let histogramPanel: CGFloat = 124
+}
+
+/// A collapsible sidebar section: a header that toggles it, and content that
+/// occupies no space at all while collapsed. Sections live in the sidebar's
+/// bottom bar inset so the column's root view stays the navigator — wrapping
+/// the column in a `VStack` loses the automatic sidebar material. The headers
+/// separate the sections on their own; no rules are drawn between them.
+struct SidebarPanel<Content: View>: View {
+    let title: String
+    let symbol: String
+    @Binding var expanded: Bool
+    @ViewBuilder var content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        VStack(spacing:0) {
+            header
+            if expanded { content }
+        }
+    }
+    private var header: some View {
+        Button {
+            if reduceMotion { expanded.toggle() } else { withAnimation(.smooth(duration:0.22)) { expanded.toggle() } }
+        } label: {
+            HStack(spacing:6) {
+                Image(systemName:"chevron.right").font(.system(size:9,weight:.bold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                Label(title,systemImage:symbol).font(.caption.weight(.semibold))
+                Spacer(minLength:0)
+            }.foregroundStyle(.secondary)
+                .padding(.horizontal,12).frame(height:ChromeMetrics.panelHeader)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .help(expanded ? "折叠\(title)" : "展开\(title)")
+            .accessibilityLabel(title)
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
     }
 }

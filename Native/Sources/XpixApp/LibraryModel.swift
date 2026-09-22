@@ -2,6 +2,40 @@ import SwiftUI
 import AppKit
 import PhotoLibrary
 
+/// The sidebar shows one of three mutually exclusive modes; a single enum keeps
+/// them from drifting into contradictory boolean state.
+enum NavigatorMode: String, CaseIterable, Identifiable {
+    case folders, search, filter
+    var id: String { rawValue }
+    var title: String { switch self { case .folders: "文件夹"; case .search: "搜索"; case .filter: "筛选" } }
+    var symbol: String { switch self { case .folders: "folder"; case .search: "magnifyingglass"; case .filter: "line.3.horizontal.decrease.circle" } }
+}
+
+/// Finder's two useful views for judging photos: a grid of thumbnails, or one
+/// photo large with a filmstrip. Both read the same assets, selection and marks.
+enum ViewMode: String, CaseIterable, Identifiable {
+    case grid, gallery
+    var id: String { rawValue }
+    var title: String { switch self { case .grid: "缩略图"; case .gallery: "画廊" } }
+    /// Finder's own two: `square.grid.2x2` for icons, `squares.below.rectangle` for
+    /// gallery — the large photo with the filmstrip beneath it.
+    var symbol: String { switch self { case .grid: "square.grid.2x2"; case .gallery: "squares.below.rectangle" } }
+}
+
+/// 灰度 is the photo's Rec. 709 luma; RGB overlays the three colour channels.
+enum HistogramMode: String, CaseIterable, Identifiable {
+    case luma, rgb
+    var id: String { rawValue }
+    var title: String { switch self { case .luma: "灰度"; case .rgb: "RGB" } }
+    var channels: [HistogramChannel] { switch self { case .luma: [.luma]; case .rgb: [.red,.green,.blue] } }
+}
+
+/// Scan progress changes hundreds of times per scan. Keeping it off `LibraryModel`
+/// means only the status views redraw instead of the whole window.
+@MainActor final class ScanStatus: ObservableObject {
+    @Published var text = "添加文件夹，开始浏览照片"
+}
+
 @MainActor final class LibraryModel: ObservableObject {
     @Published var roots: [FolderRoot] = []
     @Published var assets: [Asset] = []
@@ -12,6 +46,13 @@ import PhotoLibrary
     private let directoryBrowser = DirectoryBrowser()
     var rootFolders: [BrowserFolder] { roots.map { BrowserFolder(rootID:$0.id,path:$0.path) } }
     var visibleFolders: [BrowserFolder] { folders.filter { query.search.isEmpty || $0.name.localizedCaseInsensitiveContains(query.search) } }
+    /// Resolves a sidebar `List` selection identifier back to the folder it names.
+    var folderIndex: [String:BrowserFolder] {
+        var map: [String:BrowserFolder] = [:]
+        for folder in rootFolders { map[folder.id] = folder }
+        for children in folderChildren.values { for folder in children { map[folder.id] = folder } }
+        return map
+    }
     func loadChildren(_ folder: BrowserFolder) async {
         do { folderChildren[folder.id] = try await directoryBrowser.children(of:folder); folderErrors[folder.id] = nil }
         catch { folderErrors[folder.id] = error.localizedDescription }
@@ -26,27 +67,53 @@ import PhotoLibrary
         if folder.path == root.path { openFolder(nil) }
         else { openFolder(BrowserFolder(rootID:folder.rootID,path:folder.url.deletingLastPathComponent().path)) }
     }
+    var canGoUp: Bool { currentFolder != nil }
+    var pageCount: Int { max(1,(total + 299) / 300) }
+    func showPage(_ delta: Int) {
+        let next = min(pageCount - 1,max(0,page + delta))
+        guard next != page else { return }
+        page = next
+        Task { await refresh() }
+    }
+    func zoomThumbnails(_ delta: Double) { thumbnailSize = min(240,max(130,thumbnailSize + delta)) }
+    func clearSearchAndFilters() {
+        query.search = ""; query.minimumRating = 0; query.flag = nil; query.label = nil
+    }
+    var filtersActive: Bool { query.minimumRating != 0 || query.flag != nil || query.label != nil }
     @Published var selection: Set<String> = []
     @Published var query = PhotoQuery()
     @Published var total = 0
     @Published var page = 0
-    @Published var status = "添加文件夹，开始浏览照片"
     @Published var error: String?
     @Published var scanning = false
     @Published var operating = false
     @Published var preview: Asset?
+    /// View state the menu bar also drives, so every action has a keyboard entry point.
+    @Published var navigator: NavigatorMode = .folders
+    /// The sidebar's stacked panels collapse independently of each other.
+    @Published var viewMode: ViewMode = .grid
+    @Published var histogramMode: HistogramMode = .rgb
+    @Published var infoExpanded = true
+    @Published var histogramExpanded = true
+    @Published var thumbnailSize: Double = 150
+    @Published var searchFocusRequest = 0
+    let scanStatus = ScanStatus()
     let repository: PhotoRepository
     let thumbnails: ThumbnailService
+    let histograms: HistogramService
     let indexer: PhotoIndexer
     let fileOperations: PhotoFileOperations
     private var access: [String:FolderAccess] = [:]
     private var scanTask: Task<Void,Never>?
     private var refreshGeneration = 0
+    private var lastProgressRefresh = Date.distantPast
     var selected: [Asset] { assets.filter { selection.contains($0.id) } }
     init() throws {
         let base = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("XpixNative",isDirectory:true)
         repository = try PhotoRepository(url:base.appendingPathComponent("library.sqlite"))
         thumbnails = try ThumbnailService(directory:base.appendingPathComponent("Cache",isDirectory:true))
+        // Counted from the grid's own cached previews, so no photo is decoded twice.
+        histograms = HistogramService(provider:thumbnails)
         indexer = PhotoIndexer(repository:repository)
         fileOperations = PhotoFileOperations(repository:repository)
     }
@@ -60,7 +127,7 @@ import PhotoLibrary
                     if let bookmark = scope.refreshedBookmark { updated.bookmark = bookmark }
                     try await repository.updateRoot(updated)
                 }
-                catch { status = "部分目录不可访问，请连接磁盘或重新授权" }
+                catch { scanStatus.text = "部分目录不可访问，请连接磁盘或重新授权" }
             }
             roots = try await repository.roots()
             await refresh()
@@ -118,13 +185,13 @@ import PhotoLibrary
     }
     func scan(_ folders: [FolderRoot]? = nil) {
         guard !scanning && !operating else { return }
-        scanning = true
+        scanning = true; lastProgressRefresh = .distantPast
         let targets = folders ?? roots.filter { query.rootID == nil || $0.id == query.rootID }
         scanTask = Task {
             defer { scanning = false; scanTask = nil }
             do {
                 for root in targets {
-                    status = "正在扫描 \(root.name)…"
+                    scanStatus.text = "正在扫描 \(root.name)…"
                     try await indexer.scan(root) { [weak self] progress in
                         await self?.updateProgress(progress)
                     }
@@ -139,13 +206,20 @@ import PhotoLibrary
                     query.directory = currentFolder?.path; folderChildren = [:]
                 }
                 await refresh(resetPage:true)
-            } catch is CancellationError { status = "扫描已取消，已有标记保留"; await refresh() }
-            catch { status = "扫描未完成"; self.error = error.localizedDescription; await refresh() }
+            } catch is CancellationError { scanStatus.text = "扫描已取消，已有标记保留"; await refresh() }
+            catch { scanStatus.text = "扫描未完成"; self.error = error.localizedDescription; await refresh() }
         }
     }
+    /// The indexer reports every 64 files. Re-querying the database and rebuilding the
+    /// grid that often makes scrolling and thumbnail loading unusable during a scan, so
+    /// the text updates at full rate while the grid refreshes at most once a second.
     private func updateProgress(_ p: ScanProgress) async {
-        status = "\(p.complete ? "扫描完成" : "正在扫描")：发现 \(p.discovered)，已索引 \(p.indexed)\(p.failed > 0 ? "，失败 \(p.failed)" : "")"
-        if !p.complete { await refresh() }
+        scanStatus.text = "\(p.complete ? "扫描完成" : "正在扫描")：发现 \(p.discovered)，已索引 \(p.indexed)\(p.failed > 0 ? "，失败 \(p.failed)" : "")"
+        guard !p.complete else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastProgressRefresh) >= 1 else { return }
+        lastProgressRefresh = now
+        await refresh()
     }
     func cancelScan() { scanTask?.cancel() }
     func mark(ids explicitIDs: Set<String>? = nil, rating: Int? = nil, flag: Int? = nil, label: Int? = nil) {
@@ -155,10 +229,6 @@ import PhotoLibrary
             do { try await repository.mark(ids:ids,rating:rating,flag:flag,label:label); await refresh() }
             catch { self.error = error.localizedDescription }
         }
-    }
-    func markHovered(_ asset: Asset,rating: Int?,label: Int?) {
-        let ids = selection.contains(asset.id) ? Set(selected.map(\.id)) : [asset.id]
-        mark(ids:ids,rating:rating,label:label)
     }
     func navigate(_ delta: Int) {
         guard !assets.isEmpty else { return }
@@ -198,7 +268,7 @@ import PhotoLibrary
     }
     private func performFileOperation(_ operation: @escaping () async throws -> Void) {
         guard !scanning && !operating else { return }
-        operating = true; status = "正在处理文件…"
+        operating = true; scanStatus.text = "正在处理文件…"
         Task {
             do { try await operation() } catch { self.error = error.localizedDescription }
             operating = false; scan(roots)

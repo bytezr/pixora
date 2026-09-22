@@ -1,5 +1,7 @@
 # Xpix Native — macOS 架构原型
 
+界面开发与评审遵循 [macOS 原生设计系统](Design/DESIGN-SYSTEM.md)，其中定义了布局、视觉变量、组件行为、辅助功能及验收要求，并列出 Apple 官方设计依据。
+
 2026-09-21：当前产品方向是直接管理已有目录的原生图片管理器。iOS 按用户最新决定延后；旧版 CLI 与图像处理管线保留。此目录是独立 Swift Package 与 macOS App，最低 macOS 14。
 
 ## 运行
@@ -11,7 +13,10 @@
 open artifacts/native-build/Build/Products/Release/Xpix.app
 ```
 
-也可以打开 `Native/XpixNative.xcodeproj`，选择 `XpixNative` scheme。本地构建使用 ad-hoc 签名、App Sandbox、用户选择文件读写权限与 app-scope bookmarks；对外发布需要开发者签名与公证。Xcode 工程已提交到工作目录；安装了 XcodeGen 时构建脚本会从 `project.yml` 再生成。不要将旧 CLI 的 `swift run xpix` 与本 App 混淆。
+在 Xcode 里请打开 `Native/XpixNative.xcodeproj`（`make native-xcode` 会先用 XcodeGen 再生成再打开），选择 `XpixNative` scheme。
+
+**不要在 Xcode 里打开 `Native/Package.swift` 运行 App。** 那个包只提供 `PhotoLibrary` 库与测试，已不再包含 App 的可执行 target；SwiftPM 产物是裸二进制，没有 bundle、Info.plist、沙盒与图标，`LC_BUILD_VERSION` 里记录的是 `sdk 14.0`，macOS 26+ 因此只给它 26 之前的兼容外观——系统控件（TabView 标签条、分段 Picker、工具栏、侧栏）全是旧样式，而代码里 `#available(macOS 26.0, *)` 是运行时判断仍会走玻璃分支，于是呈现出新旧混搭，和真正发布的 UI 不一致。用 `vtool -show-build <binary>` 可以核对：Xcode 工程产物是 `sdk 27.0`。
+本地构建使用 ad-hoc 签名、App Sandbox、用户选择文件读写权限与 app-scope bookmarks；对外发布需要开发者签名与公证。Xcode 工程已提交到工作目录；安装了 XcodeGen 时构建脚本会从 `project.yml` 再生成。不要将旧 CLI 的 `swift run xpix` 与本 App 混淆。
 
 ## 已实现
 
@@ -92,7 +97,7 @@ XPIX_RAW_DIR=/absolute/path/to/RAW swift test --package-path Native
 - 内容区只查询当前目录的直接图片，子目录作为文件夹卡片展示，包括空目录。搜索和标记筛选也限定当前目录，不隐式搜索后代目录；标记筛选不会隐藏可导航的文件夹。
 - 后台索引仍递归，避免每次进入子目录都重新建立索引。SQLite schema v2 增加 parent_path 和目录查询索引，迁移保留旧 UUID、评分、旗标和色标。
 - 网格默认宽度 150 pt，单元格间距 5–6 pt，保留原图比例；缩略图大小可调。选中态为细描边和浅色背景。
-- 图片 hover 后，文件名区域显示清除评分、1–5 星与色标菜单按钮。标记不会让网格重新排版。对已选中的图片操作作用于全部所选照片；对未选中的图片操作只作用于当前图片。
+- 每张照片只有**一个标记区**，在缩略图顶部：**旗标居左、色标居中、星标居右**，三段各自定位，互不影响。只读展示，默认透明背景、不画底色（底色会与选中态的强调色背景冲突）：旗标与星标用 `labelColor` 深色墨，外加浅色微光保证压在深色照片上也可读；只有色标用自己的颜色。缩略图上的 hover 编辑操作已移除，标记通过键盘（0–5、P/X/U）、标记栏与右键菜单完成。文件名不再因为 hover 而消失。标记不会让网格重新排版。对已选中的图片操作作用于全部所选照片；对未选中的图片操作只作用于当前图片。
 - 目录卡片不参与照片标记。图片分页保持 300 张，子目录单独显示在网格前方。隐藏目录、软件包和符号链接目录不纳入可展开树，避免循环或跳出授权位置。
 
 ## 顶部布局精简
@@ -101,4 +106,4 @@ XPIX_RAW_DIR=/absolute/path/to/RAW swift test --package-path Native
 
 ## Xcode 式功能区布局
 
-采用统一紧凑的 macOS 原生窗口工具栏；添加/重扫保留在左侧，当前目录使用原生窗口标题，顶部中央展示已有照片数量/扫描进度。左侧目录导航条和中央标记工具条统一为 34 pt 高度，采用系统 bar 材质和分隔线；目录树、照片网格和底部信息栏继续保留。仅组织现有功能，不加入标签页、历史导航、调试区或其他空功能入口，也不恢复已移除的路径/搜索整行和左下添加按钮。
+采用统一紧凑的 macOS 原生窗口工具栏；添加/重扫保留在左侧，当前目录使用原生窗口标题，右上角是 Finder 式的视图切换（缩略图 / 画廊）；照片数量与扫描进度只在底部状态栏显示。状态栏固定在内容区下方、不透明、24 pt 单行，中间留有预留信息位。画廊模式是大图 + 128 pt 胶片条，与网格共享选择和标记。侧栏模式由系统 `TabView` 标签条承载；中央标记工具条 34 pt 高度；界面默认不用分隔线，分组一律靠间距（组内 4 pt、组间 14 pt）。拍摄信息从底部悬浮条移入侧栏，成为侧栏下方的可折叠分区，下面是同样可折叠的直方图分区（灰度 / RGB 两种模式，统计自缓存预览；折叠入口是分区标题行，另有 ⌥⌘I 与「显示」菜单项，分区之间不画分隔线）；目录树与照片网格继续保留。仅组织现有功能，不加入历史导航、调试区或其他空功能入口，也不恢复已移除的路径/搜索整行和左下添加按钮。

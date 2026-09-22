@@ -1,9 +1,41 @@
 import SwiftUI
 
-/// Menu commands keep Command-number shortcuts available when focus leaves the grid.
+/// Every action the window offers needs a menu or keyboard entry point, so the
+/// toolbar-only and mouse-only controls are mirrored here.
 struct PhotoCommands: Commands {
     @ObservedObject var model: LibraryModel
     var body: some Commands {
+        CommandGroup(after:.textEditing) {
+            Button("查找文件名…") { model.navigator = .search; model.searchFocusRequest += 1 }
+                .keyboardShortcut("f",modifiers:.command)
+        }
+        CommandGroup(after:.sidebar) {
+            Picker("视图",selection:$model.viewMode) {
+                ForEach(ViewMode.allCases) { mode in Text(mode.title).tag(mode) }
+            }
+            Divider()
+            Button(model.infoExpanded ? "折叠拍摄信息" : "展开拍摄信息") { model.infoExpanded.toggle() }
+                .keyboardShortcut("i",modifiers:[.command,.option])
+            Button(model.histogramExpanded ? "折叠直方图" : "展开直方图") { model.histogramExpanded.toggle() }
+            Picker("直方图通道",selection:$model.histogramMode) {
+                ForEach(HistogramMode.allCases) { mode in Text(mode.title).tag(mode) }
+            }
+            Divider()
+            Button("放大缩略图") { model.zoomThumbnails(10) }
+                .keyboardShortcut("+",modifiers:.command).disabled(model.thumbnailSize >= 240)
+            Button("缩小缩略图") { model.zoomThumbnails(-10) }
+                .keyboardShortcut("-",modifiers:.command).disabled(model.thumbnailSize <= 130)
+        }
+        CommandMenu("浏览") {
+            Button("返回上一级") { model.goUp() }
+                .keyboardShortcut(.upArrow,modifiers:.command).disabled(!model.canGoUp)
+            Button("显示所有位置") { model.openFolder(nil) }
+            Divider()
+            Button("上一页") { model.showPage(-1) }
+                .keyboardShortcut(.leftArrow,modifiers:[.command,.option]).disabled(model.page == 0)
+            Button("下一页") { model.showPage(1) }
+                .keyboardShortcut(.rightArrow,modifiers:[.command,.option]).disabled(model.page + 1 >= model.pageCount)
+        }
         CommandMenu("照片标记") {
             ForEach(0...5,id:\.self) { rating in
                 Button(rating == 0 ? "清除评分" : "\(rating) 星") { model.mark(rating:rating) }
@@ -19,6 +51,9 @@ struct PhotoCommands: Commands {
                     Button(labelNames[label]) { model.mark(label:label) }.disabled(model.selected.isEmpty)
                 }
             }
+            Divider()
+            Button("移到废纸篓…") { model.trashSelected() }
+                .keyboardShortcut(.delete,modifiers:.command).disabled(model.selected.isEmpty)
         }
         CommandMenu("照片筛选") {
             ForEach(1...5,id:\.self) { rating in

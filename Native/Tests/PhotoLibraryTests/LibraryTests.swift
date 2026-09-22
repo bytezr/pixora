@@ -208,4 +208,71 @@ final class LibraryTests: XCTestCase {
             }
         }
     }
+    private func solid(_ components: [CGFloat],space: CGColorSpace? = nil,size: Int = 40) throws -> CGImage {
+        let space = space ?? CGColorSpace(name:CGColorSpace.sRGB)!
+        let context = CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:0,space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(colorSpace:space,components:components + [1])!)
+        context.fill(CGRect(x:0,y:0,width:size,height:size))
+        return context.makeImage()!
+    }
+    func testHistogramCountsChannelsLumaClippingAndPeak() throws {
+        let grey = try HistogramService.count(try solid([0.5,0.5,0.5]))
+        XCTAssertEqual(grey.counted,1600)
+        XCTAssertEqual(grey.red.firstIndex(where: { $0 == 1600 }),128)
+        XCTAssertEqual(grey.green[128],1600); XCTAssertEqual(grey.blue[128],1600); XCTAssertEqual(grey.luma[128],1600)
+        XCTAssertEqual(grey.red.reduce(0,+),1600)
+        XCTAssertEqual(grey.tonalShare.midtones,1,accuracy:0.001)
+        // A mid-tone bin is interior, so it is the scale for the plot.
+        XCTAssertEqual(grey.peak([.luma]),1600)
+
+        // Rec. 709 luma: pure red sits near the bottom of the grey curve, not at 255.
+        let red = try HistogramService.count(try solid([1,0,0]))
+        XCTAssertEqual(red.red[255],1600); XCTAssertEqual(red.green[0],1600); XCTAssertEqual(red.blue[0],1600)
+        XCTAssertEqual(red.luma[54],1600)
+        XCTAssertEqual(red.tonalShare.shadows,1,accuracy:0.001)
+
+        // Half black, half white: both ends clip, and with every interior bin empty
+        // the plot falls back to the tallest bin overall instead of scaling by zero.
+        let space = CGColorSpace(name:CGColorSpace.sRGB)!
+        let context = CGContext(data:nil,width:40,height:40,bitsPerComponent:8,bytesPerRow:0,space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(colorSpace:space,components:[0,0,0,1])!); context.fill(CGRect(x:0,y:0,width:40,height:20))
+        context.setFillColor(CGColor(colorSpace:space,components:[1,1,1,1])!); context.fill(CGRect(x:0,y:20,width:40,height:20))
+        let split = try HistogramService.count(context.makeImage()!)
+        XCTAssertEqual(split.shadowClipping,0.5,accuracy:0.001)
+        XCTAssertEqual(split.highlightClipping,0.5,accuracy:0.001)
+        XCTAssertEqual(split.peak([.luma]),800)
+
+        // Wide-gamut originals are counted in display space, so out-of-gamut red
+        // clips to the top bin instead of reporting values the screen cannot show.
+        let wide = try HistogramService.count(try solid([1,0,0],space:CGColorSpace(name:CGColorSpace.displayP3)!))
+        XCTAssertEqual(wide.red.firstIndex(of:wide.red.max()!),255)
+        XCTAssertLessThan(wide.green.firstIndex(of:wide.green.max()!)!,40)
+    }
+    func testHistogramServiceCachesPerAssetVersion() async throws {
+        let counter = PreviewCallCounter()
+        let service = HistogramService(provider:StubPreviewProvider(source:try solid([0.5,0.5,0.5]),counter:counter))
+        var asset = Asset(id:"a",rootID:"r",identity:"i",path:"/tmp/a.jpg",relativePath:"a.jpg",size:10,modified:1,created:1,metadata:PhotoMetadata())
+        let first = try await service.histogram(for:asset)
+        let second = try await service.histogram(for:asset)
+        XCTAssertEqual(first,second)
+        let afterRepeat = await counter.calls
+        XCTAssertEqual(afterRepeat,1)
+        // Editing the file must not serve the old curve.
+        asset.modified = 2
+        _ = try await service.histogram(for:asset)
+        let afterEdit = await counter.calls
+        XCTAssertEqual(afterEdit,2)
+    }
+}
+
+actor PreviewCallCounter {
+    var calls = 0
+    func bump() { calls += 1 }
+}
+struct StubPreviewProvider: PhotoPreviewProvider {
+    let source: CGImage
+    let counter: PreviewCallCounter
+    func image(for asset: Asset,pixels: Int) async throws -> CGImage {
+        await counter.bump(); return source
+    }
 }
