@@ -59,8 +59,10 @@ struct LibraryView: View {
             .navigationSplitViewColumnWidth(min:220,ideal:280,max:380)
             .toolbar {
                 ToolbarItemGroup(placement:.navigation) {
-                    Button(action:model.addFolder) { Label("添加文件夹",systemImage:"folder.badge.plus") }
-                        .disabled(model.scanning || model.operating).help("添加文件夹")
+                    if !model.exporting {
+                        Button(action:model.addFolder) { Label("添加文件夹",systemImage:"folder.badge.plus") }
+                            .disabled(model.scanning || model.operating).help("添加文件夹")
+                    }
                 }
                 // Separates the sidebar's group from the detail column's, which is
                 // what stops the leading item being clipped against the divider.
@@ -301,21 +303,16 @@ struct LibraryView: View {
             statusBar
         }
         .navigationTitle(model.exporting ? "导出 \(model.selected.count) 张" : (model.currentFolder?.name ?? "Pixora"))
-        // The content's toolbar items belong to the content, so they leave with it
-        // and a back button takes their place — the swap the App Store makes when
-        // you open an app. The sidebar's own item stays: the sidebar is still there.
+        // Every toolbar item belongs to browsing, so the whole toolbar empties when
+        // the drawer opens — one button left behind in an otherwise empty bar reads
+        // as forgotten. The way back travels with the drawer instead of appearing
+        // up here, so the drawer arrives as one piece.
         .toolbar {
-            ToolbarItemGroup(placement:.navigation) {
-                if model.exporting {
-                    Button { withAnimation(.smooth(duration:0.25)) { model.exporting = false } } label: {
-                        Label("返回",systemImage:"chevron.left")
-                    }.help("返回照片浏览 Esc").accessibilityLabel("返回")
-                } else {
+            if !model.exporting {
+                ToolbarItemGroup(placement:.navigation) {
                     Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }
                         .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
                 }
-            }
-            if !model.exporting {
                 ToolbarItem(placement:.primaryAction) { viewModePicker }
                 if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
                 ToolbarItemGroup(placement:.primaryAction) {

@@ -128,7 +128,12 @@ struct ExportDrawer: View {
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:0) {
-                preview
+                // The way back rides in with the drawer rather than appearing in the
+                // toolbar: the drawer should arrive as one piece.
+                ZStack(alignment:.top) {
+                    preview
+                    topBar
+                }
                 Divider()
                 settingsColumn
             }
@@ -141,13 +146,30 @@ struct ExportDrawer: View {
             await reload()
         }
     }
+    /// Floats where the marking bar floated over the grid, on the same metrics, so
+    /// the bar that left and the bar that arrived occupy one position.
+    private var topBar: some View {
+        HStack(spacing:10) {
+            // Bordered, like the toolbar button that opened the drawer: one is the
+            // way in and the other the way out.
+            Button { close() } label: { Label("返回",systemImage:"chevron.left") }
+                .buttonStyle(.bordered)
+                .help("返回照片浏览 Esc").accessibilityLabel("返回")
+            Text("导出 \(targets.count) 张").font(.callout.weight(.medium))
+            Spacer(minLength:8)
+        }
+        .controlSize(.small)
+        .padding(.horizontal,10).frame(height:ChromeMetrics.markingHeight)
+        .glassBar(Capsule())
+        .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
+    }
     /// The content area, and like the content area it is the photo that fills it.
     private var preview: some View {
         ZStack {
             ContentCanvas.color
             if let large {
                 Image(nsImage:large).resizable().interpolation(.high).scaledToFit()
-                    .padding(ChromeMetrics.margin)
+                    .padding(.top,ChromeMetrics.top).padding([.horizontal,.bottom],ChromeMetrics.margin)
             } else if subject == nil {
                 ContentUnavailableView("没有可导出的照片",systemImage:"square.and.arrow.up")
             } else {
