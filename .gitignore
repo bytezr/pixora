@@ -1,23 +1,11 @@
-# Binaries for programs and plugins
+# Binaries
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
 xpix
-
-# Test binary, built with `go test -c`
-*.test
-
-# Output of the go coverage tool
-*.out
 target/
-
-# Dependency directories
-vendor/
-
-# Go workspace file
-go.work
 
 # Agent tooling: downloaded skills and local agent state
 .agents/

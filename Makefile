@@ -1,4 +1,4 @@
-.PHONY: build test integration clean legacy-build native native-run native-xcode native-test
+.PHONY: build test integration clean native native-run native-xcode native-test
 build:
 	swift build -c release
 
@@ -26,6 +26,3 @@ native-test:
 
 clean:
 	swift package clean
-
-legacy-build:
-	go build -o /tmp/xpix-go-baseline .

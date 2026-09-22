@@ -5,7 +5,7 @@
 - `Sources/XpixCLI/` implements command parsing; `XpixCore/` contains image processing and export; `XpixConfig/` handles TOML configuration.
 - `Tests/XpixCoreTests/` covers the CLI's core libraries.
 - `Native/` is a separate Swift package and Xcode app: `Sources/PhotoLibrary/` handles indexing, SQLite, file operations, and previews; `Sources/XpixApp/` contains SwiftUI/AppKit UI. Tests live in `Native/Tests/PhotoLibraryTests/`; icons and design references live in `Native/Resources/` and `Native/Design/`.
-- `scripts/` contains build, integration, and visual-review tools. Consult `README.md` and `Native/README.md` for current behavior; older migration proposals in `docs/` are historical context. Remaining Go files are legacy references.
+- `scripts/` contains build, integration, and visual-review tools. Consult `README.md` and `Native/README.md` for current behavior; older migration proposals in `docs/` are historical context, and the Go implementation they refer to lives only in git history.
 
 ## Build, Test, and Development Commands
 

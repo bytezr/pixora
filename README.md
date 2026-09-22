@@ -2,7 +2,7 @@
 
 # xpix — Swift 原生版
 
-仅支持 **macOS 12+**，使用 Swift Package Manager 构建。摄影后期 CLI：RAW/JPEG/PNG 输入、胶片模拟、裁剪、缩放、EXIF 模板水印和 JPEG/PNG 输出。Swift 源码在 `Sources/`；原 Go 源码暂时保留作回归参照，`make build` 已改为构建 Swift。
+仅支持 **macOS 12+**，使用 Swift Package Manager 构建。摄影后期 CLI：RAW/JPEG/PNG 输入、胶片模拟、裁剪、缩放、EXIF 模板水印和 JPEG/PNG 输出。Swift 源码在 `Sources/`；原 Go 实现已移除，只保留在 git 历史里。
 
 ## 构建与运行
 
@@ -121,7 +121,7 @@ XPIX_RAW_DIR=/path/to/RAW python3 scripts/integration.py
 python3 scripts/visual-review.py /path/to/test_images --raw /path/to/RAW
 ```
 
-集成测试自动生成图像，不依赖私有素材；macOS CI 运行构建、单元测试和集成测试。RAW 与视觉检查使用本地素材，不上传到 CI。视觉页生成于 `artifacts/swift-review/index.html`（大图不入 Git）；旧版参照通过 `scripts/go-golden.sh` 采集。
+集成测试自动生成图像，不依赖私有素材；macOS CI 运行构建、单元测试和集成测试。RAW 与视觉检查使用本地素材，不上传到 CI。视觉页生成于 `artifacts/swift-review/index.html`（大图不入 Git）。旧版 Go 参照的采集脚本随 Go 实现一并移除，需要时从 git 历史取回。
 
 具体通过项、限制与待主观验收项见 [交付检查表](docs/SWIFT-DELIVERY.md)。
 
