@@ -271,16 +271,20 @@ struct LibraryView: View {
             ZStack(alignment:.trailing) {
                 ContentCanvas.color.ignoresSafeArea(edges:.top)
                 // The drawer pushes the photos right out of the column rather than
-                // covering them, so nothing shows through from underneath. The
-                // sidebar is never covered — it is how you change what is about to
+                // covering them, so nothing shows through from underneath — and the
+                // marking bar goes with them, because it belongs to the photos and
+                // because its place is where the drawer's own bar arrives. The
+                // sidebar is never covered: it is how you change what is about to
                 // be exported.
-                content.offset(x:model.exporting ? -contentWidth : 0)
-                GlassGroup(spacing:0) {
-                    VStack(spacing:0) {
-                        markingBar
-                        Spacer(minLength:0)
+                ZStack {
+                    content
+                    GlassGroup(spacing:0) {
+                        VStack(spacing:0) {
+                            markingBar
+                            Spacer(minLength:0)
+                        }
                     }
-                }
+                }.offset(x:model.exporting ? -contentWidth : 0)
                 if model.exporting {
                     ExportDrawer(model:model)
                         .frame(maxWidth:.infinity)
