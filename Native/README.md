@@ -13,6 +13,8 @@
 open artifacts/native-build/Build/Products/Release/Xpix.app
 ```
 
+应用图标是 Icon Composer 文档 `Native/Resources/AppIcon.icon`，由 macOS 26 自行套用形状、网格留白、投影与明暗/着色变体；Xcode 会同时生成 `AppIcon.icns` 供旧系统回退。**不要**改回 `.appiconset` 位图，也不要在代码里给 `NSApplication.shared.applicationIconImage` 赋值——Icon Composer 的画布画的是图标本体（铺满是对的），老路径不会补那 ~19% 的网格留白，图标会在 Dock 和 ⌘-Tab 里明显偏大。
+
 在 Xcode 里请打开 `Native/XpixNative.xcodeproj`（`make native-xcode` 会先用 XcodeGen 再生成再打开），选择 `XpixNative` scheme。
 
 **不要在 Xcode 里打开 `Native/Package.swift` 运行 App。** 那个包只提供 `PhotoLibrary` 库与测试，已不再包含 App 的可执行 target；SwiftPM 产物是裸二进制，没有 bundle、Info.plist、沙盒与图标，`LC_BUILD_VERSION` 里记录的是 `sdk 14.0`，macOS 26+ 因此只给它 26 之前的兼容外观——系统控件（TabView 标签条、分段 Picker、工具栏、侧栏）全是旧样式，而代码里 `#available(macOS 26.0, *)` 是运行时判断仍会走玻璃分支，于是呈现出新旧混搭，和真正发布的 UI 不一致。用 `vtool -show-build <binary>` 可以核对：Xcode 工程产物是 `sdk 27.0`。
@@ -97,7 +99,7 @@ XPIX_RAW_DIR=/absolute/path/to/RAW swift test --package-path Native
 - 内容区只查询当前目录的直接图片，子目录作为文件夹卡片展示，包括空目录。搜索和标记筛选也限定当前目录，不隐式搜索后代目录；标记筛选不会隐藏可导航的文件夹。
 - 后台索引仍递归，避免每次进入子目录都重新建立索引。SQLite schema v2 增加 parent_path 和目录查询索引，迁移保留旧 UUID、评分、旗标和色标。
 - 网格默认宽度 150 pt，单元格间距 5–6 pt，保留原图比例；缩略图大小可调。选中态为细描边和浅色背景。
-- 每张照片只有**一个标记区**，在缩略图顶部：**旗标居左、色标居中、星标居右**，三段各自定位，互不影响。只读展示，默认透明背景、不画底色（底色会与选中态的强调色背景冲突）：旗标与星标用 `labelColor` 深色墨，外加浅色微光保证压在深色照片上也可读；只有色标用自己的颜色。缩略图上的 hover 编辑操作已移除，标记通过键盘（0–5、P/X/U）、标记栏与右键菜单完成。文件名不再因为 hover 而消失。标记不会让网格重新排版。对已选中的图片操作作用于全部所选照片；对未选中的图片操作只作用于当前图片。
+- 每张照片只有**一个标记区**，在照片与文件名之间：**旗标居左、色标居中、星标居右**，三段各自定位，互不影响。照片底对齐贴住这一行，空白统一留在照片上方，横版与竖版的间距因此一致。标记带是为标记预留的空间（照片区域相应缩短），不压在照片上，因此可以完全透明、不画底色也不加阴影：旗标与星标用 `labelColor` 深色墨，外加浅色微光保证压在深色照片上也可读；只有色标用自己的颜色。缩略图上的 hover 编辑操作已移除，标记通过键盘（0–5、P/X/U）、标记栏与右键菜单完成。文件名不再因为 hover 而消失。标记不会让网格重新排版。对已选中的图片操作作用于全部所选照片；对未选中的图片操作只作用于当前图片。
 - 目录卡片不参与照片标记。图片分页保持 300 张，子目录单独显示在网格前方。隐藏目录、软件包和符号链接目录不纳入可展开树，避免循环或跳出授权位置。
 
 ## 顶部布局精简

@@ -81,7 +81,7 @@ struct PhotoGrid: NSViewRepresentable {
                 if pair.0.content != pair.1.content { reload.insert(path) }
                 else if pair.0.marks != pair.1.marks, index >= folders.count,
                         let cell = grid.item(at:path) as? PhotoCell {
-                    cell.updateMarks(assets[index - folders.count])
+                    cell.updateMarks(assets[index - folders.count],width:thumbnailSize)
                 }
             }
             if !reload.isEmpty { grid.reloadItems(at:reload) }
@@ -120,7 +120,7 @@ struct PhotoGrid: NSViewRepresentable {
             if indexPath.item < parent.folders.count { cell.configure(folder:parent.folders[indexPath.item]) }
             else {
                 let asset = parent.assets[indexPath.item-parent.folders.count]
-                cell.configure(asset,service:parent.service)
+                cell.configure(asset,service:parent.service,width:parent.thumbnailSize)
             }
             return cell
         }
@@ -187,30 +187,41 @@ final class PhotoTileView: NSView {
     let picture = NSImageView()
     let caption = NSTextField(labelWithString:"")
     /// The mark band: flag on the left, colour label in the middle, rating on the
-    /// right. Three fields rather than one string, so each mark keeps its place
-    /// whatever the others are set to.
-    let flagMark = NSTextField(labelWithString:"")
-    let labelMark = NSTextField(labelWithString:"")
-    let starMark = NSTextField(labelWithString:"")
-    static let markHeight: CGFloat = 18
-    static let markFont: CGFloat = 11
-    var marks: [NSTextField] { [flagMark,labelMark,starMark] }
+    /// right. Three stacks rather than one, so each mark keeps its place whatever
+    /// the others are set to.
+    let flagMark = NSStackView()
+    let labelMark = NSStackView()
+    let starMark = NSStackView()
+    /// The band follows the marking bar's rhythm: a 24 pt row of marks inset from
+    /// the tile's edge by the same gap the floating bars use, rather than a thin
+    /// strip pressed against the top border.
+    /// The band scales with the tile. The gallery's 84 pt filmstrip cells cannot
+    /// carry the grid's 11 pt symbols: five stars plus a flag overrun the row, and a
+    /// stack view does not clip, so the marks drew on top of each other.
+    /// One symbol size covers every mark, SF Symbols being drawn to a common optical
+    /// size — the Unicode glyphs this replaced each needed their own measured size.
+    static func metrics(_ width: CGFloat) -> (symbol: CGFloat,spacing: CGFloat,height: CGFloat,inset: CGFloat) {
+        // One flat 7 pt everywhere: marks are an overview, and a rating that scaled
+        // with the thumbnail competed with the photo for weight at the large end.
+        let symbol: CGFloat = 7
+        // The band is the symbol's image box (9 pt at 7 pt nominal) plus 3 pt of air
+        // above and below it. Lightroom, Capture One and Photo Mechanic all give the
+        // marks their own padded strip in the cell rather than crowding the photo.
+        return (symbol,1,symbol + 8,max(4,min(7,(width * 0.05).rounded())))
+    }
+    var marks: [NSStackView] { [flagMark,labelMark,starMark] }
     var isFolder = false
     var isSelected = false { didSet { updateSelectionAppearance() } }
     override init(frame: NSRect) {
         super.init(frame:frame); wantsLayer = true; layer?.cornerRadius = 5
         picture.imageScaling = .scaleProportionallyUpOrDown
+        picture.imageAlignment = .alignBottom
         caption.maximumNumberOfLines = 1; caption.lineBreakMode = .byTruncatingMiddle; caption.font = .systemFont(ofSize:12); caption.alignment = .center
-        // No chip behind the marks: the glyphs carry a shadow instead, which keeps
-        // them legible on a bright photo without painting a background that clashed
-        // with the selection tint.
-        for (field,alignment) in zip(marks,[NSTextAlignment.left,.center,.right]) {
-            field.font = .systemFont(ofSize:Self.markFont,weight:.medium); field.alignment = alignment
-            field.drawsBackground = false
-            // A label that may wrap reports no intrinsic width, which sized these
-            // fields to a sliver and clipped the glyphs.
-            field.usesSingleLineMode = true; field.maximumNumberOfLines = 1
-            field.lineBreakMode = .byClipping
+        // No chip and no glow behind the marks: the band is outside the photo, so the
+        // symbols sit on the tile's own background and are legible as they are.
+        for stack in marks {
+            stack.orientation = .horizontal; stack.spacing = 2; stack.alignment = .centerY
+            stack.detachesHiddenViews = true
         }
         for child in [picture,caption] + marks { addSubview(child) }
         // The tile speaks for the whole photo; its parts must not be announced separately.
@@ -223,35 +234,42 @@ final class PhotoTileView: NSView {
         super.layout()
         let inset: CGFloat = isFolder ? 26 : 2
         let captionBand: CGFloat = 28
-        picture.frame = NSRect(x:inset,y:captionBand + (isFolder ? 15 : 0),width:max(1,bounds.width-inset*2),height:max(1,bounds.height-captionBand-2-(isFolder ? 30 : 0)))
+        // All the chrome is on one side: the marks sit directly above the file name and
+        // the photo is aligned to its bottom edge, so the distance between a photo and
+        // its own marks is the same whatever its aspect ratio, and every bit of slack
+        // collects in one place above it. Marks over the photo were unreadable on a
+        // portrait frame; marks above it left two gaps that both moved with the ratio.
+        let metrics = Self.metrics(bounds.width)
+        let markRow = isFolder ? 0 : metrics.height
+        picture.frame = NSRect(x:inset,y:captionBand + markRow + (isFolder ? 15 : 0),width:max(1,bounds.width-inset*2),
+                               height:max(1,bounds.height - captionBand - markRow - 2 - (isFolder ? 30 : 0)))
         caption.frame = NSRect(x:4,y:5,width:max(1,bounds.width-8),height:18)
-        // Each mark is only as wide as its own glyphs, so the middle one stays on
-        // the tile's centre line instead of drifting with the rating's width.
-        let band = bounds.height - 4 - Self.markHeight
-        let margin: CGFloat = 5
-        // Measured from the string actually drawn, with room for the glow around it.
-        // An unset mark takes no space at all.
-        func width(_ field: NSTextField) -> CGFloat {
-            let text = field.attributedStringValue.size().width
-            return text == 0 ? 0 : min(max(1,bounds.width - margin*2),text.rounded(.up) + 4)
-        }
-        // Flag left, rating right, colour dot centred — until the thumbnail gets too
-        // narrow for all three. Then the dot gives up its centre, then its gap, and
-        // only leaves if there is genuinely nowhere left to put it. The rating is the
-        // last thing to be squeezed, being the mark that carries a count.
+        let margin = metrics.inset
+        let available = max(0,bounds.width - margin*2)
+        let gap = metrics.spacing * 2
+        func width(_ stack: NSStackView) -> CGFloat { stack.fittingSize.width.rounded(.up) }
+        // Flag left, rating right, colour dot centred — until the tile gets too narrow
+        // for all three. The rating is never given up, being the mark that carries a
+        // count; the dot goes first, the flag second. A mark that cannot fit is hidden
+        // outright rather than squeezed into a box it overflows.
+        let starWidth = min(width(starMark),available)
         var flagWidth = width(flagMark), labelWidth = width(labelMark)
-        let starWidth = width(starMark)
+        if flagWidth > 0, flagWidth + gap > available - starWidth { flagWidth = 0 }
+        if labelWidth > 0, labelWidth + gap*2 > available - starWidth - flagWidth { labelWidth = 0 }
         let starX = bounds.width - margin - starWidth
-        flagWidth = min(flagWidth,max(0,starX - margin))
         var labelX = (bounds.width - labelWidth)/2
-        for gap in [CGFloat(4),2,0] {
-            let low = margin + flagWidth + gap, high = starX - gap - labelWidth
-            if high >= low { labelX = min(max(labelX,low),high); break }
-            if gap == 0 { labelWidth = 0 }
+        let low = margin + flagWidth + (flagWidth > 0 ? gap : 0), high = starX - gap - labelWidth
+        if high >= low { labelX = min(max(labelX,low),high) }
+        // All three sit on one centre line, in the row between photo and file name.
+        let centre = captionBand + metrics.height/2
+        func place(_ stack: NSStackView,_ x: CGFloat,_ width: CGFloat) {
+            stack.isHidden = width == 0
+            let height = max(metrics.height,stack.fittingSize.height.rounded(.up))
+            stack.frame = NSRect(x:x,y:centre - height/2,width:width,height:height)
         }
-        flagMark.frame = NSRect(x:margin,y:band,width:flagWidth,height:Self.markHeight)
-        labelMark.frame = NSRect(x:labelX,y:band,width:labelWidth,height:Self.markHeight)
-        starMark.frame = NSRect(x:starX,y:band,width:starWidth,height:Self.markHeight)
+        place(flagMark,margin,flagWidth)
+        place(labelMark,labelX,labelWidth)
+        place(starMark,starX,starWidth)
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -273,6 +291,26 @@ final class PhotoTileView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateSelectionAppearance()
+    }
+    /// The marking bar's own symbols, at one point size. Unicode glyphs drew from
+    /// whatever font the cascade list happened to supply, so they matched neither
+    /// each other nor the bar.
+    func setMarks(flag: [(String,NSColor)],label: [(String,NSColor)],rating: [(String,NSColor)],width: CGFloat) {
+        let metrics = Self.metrics(width)
+        for (stack,symbols) in zip(marks,[flag,label,rating]) {
+            stack.spacing = metrics.spacing
+            for view in stack.arrangedSubviews { stack.removeArrangedSubview(view); view.removeFromSuperview() }
+            for (symbol,colour) in symbols {
+                let view = NSImageView()
+                view.image = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)?
+                    .withSymbolConfiguration(.init(pointSize:metrics.symbol,weight:.medium))
+                view.contentTintColor = colour
+                view.imageScaling = .scaleNone
+                view.setAccessibilityElement(false)
+                stack.addArrangedSubview(view)
+            }
+        }
+        needsLayout = true
     }
     func updateSelectionAppearance() {
         guard let layer else { return }
@@ -297,7 +335,9 @@ final class PhotoCell: NSCollectionViewItem {
     }
     func configure(folder: BrowserFolder) {
         reset(); tile.isFolder = true; tile.caption.stringValue = folder.name
-        for field in tile.marks { field.stringValue = "" }
+        tile.setMarks(flag:[],label:[],rating:[],width:0)
+        // A folder icon has no marks to sit against, so it stays centred.
+        tile.picture.imageAlignment = .alignCenter
         tile.picture.image = NSWorkspace.shared.icon(forFile:folder.path)
         task = Task { [weak self] in
             let image = await FolderIconLoader.image(path:folder.path,size:256)
@@ -309,34 +349,23 @@ final class PhotoCell: NSCollectionViewItem {
         tile.needsLayout = true
     }
     static let labelColors: [NSColor] = [.secondaryLabelColor,.systemRed,.systemYellow,.systemGreen,.systemBlue,.systemPurple]
-    /// Flags and stars are drawn in `labelColor`, the same ink as the file name
-    /// below them: white glyphs on the light tile background showed only their own
-    /// shadow's edge and read as hollow, half-drawn shapes. The glow behind them is
-    /// therefore light, which is what keeps them legible over a dark photo. Only the
-    /// colour label carries a colour — tinting the stars made them read as a colour
-    /// mark of their own.
-    private static func mark(_ string: String,_ color: NSColor,size: CGFloat = PhotoTileView.markFont) -> NSAttributedString {
-        guard !string.isEmpty else { return NSAttributedString() }
-        let glow = NSShadow()
-        glow.shadowColor = NSColor.textBackgroundColor.withAlphaComponent(0.9)
-        glow.shadowBlurRadius = 3; glow.shadowOffset = .zero
-        return NSAttributedString(string:string,attributes:[
-            .font:NSFont.systemFont(ofSize:size,weight:.medium),
-            .foregroundColor:color,.shadow:glow])
-    }
-    /// Writes the marks over a cell that already has its photo, so changing a rating
-    /// costs one redraw of three labels instead of a cell rebuild.
-    func updateMarks(_ asset: Asset) {
+    /// Flags and stars are drawn in `labelColor`, the same ink as the file name below
+    /// them; only the colour label carries a colour, since tinting the stars made
+    /// them read as a colour mark of their own.
+    /// Writes the marks onto a cell that already has its photo, so changing a rating
+    /// costs three small stacks instead of a cell rebuild.
+    func updateMarks(_ asset: Asset,width: CGFloat) {
         tile.setAccessibilityLabel(Self.describe(asset))
-        tile.flagMark.attributedStringValue = Self.mark(
-            "\(asset.flag == 1 ? "⚑" : asset.flag == -1 ? "✕" : "")\(asset.missing ? " ⚠" : "")",
-            asset.missing && asset.flag == 0 ? .systemOrange : .labelColor,
-            size:PhotoTileView.markFont - 2)
-        tile.labelMark.attributedStringValue = Self.mark(asset.label > 0 ? "●" : "",Self.labelColors[asset.label])
-        tile.starMark.attributedStringValue = Self.mark(String(repeating:"★",count:asset.rating),.labelColor)
-        tile.needsLayout = true
+        var flag: [(String,NSColor)] = []
+        if asset.flag == 1 { flag.append(("flag.fill",.labelColor)) }
+        else if asset.flag == -1 { flag.append(("xmark",.labelColor)) }
+        if asset.missing { flag.append(("exclamationmark.triangle.fill",.systemOrange)) }
+        tile.setMarks(flag:flag,
+                      label:asset.label > 0 ? [("circle.fill",Self.labelColors[asset.label])] : [],
+                      rating:Array(repeating:("star.fill",NSColor.labelColor),count:asset.rating),
+                      width:width)
     }
-    /// VoiceOver must hear the marks, not the ★ ⚑ glyphs the badge draws.
+    /// VoiceOver must hear the marks, not the symbols the band draws.
     private static func describe(_ asset: Asset) -> String {
         var parts = [asset.name]
         parts.append(asset.rating == 0 ? "未评分" : "\(asset.rating) 星")
@@ -347,9 +376,10 @@ final class PhotoCell: NSCollectionViewItem {
     }
     /// Marking from the grid is keyboard, marking bar and context menu only; the
     /// tile itself just reports the marks.
-    func configure(_ asset: Asset,service: ThumbnailService) {
+    func configure(_ asset: Asset,service: ThumbnailService,width: CGFloat) {
         reset(); tile.isFolder = false; tile.caption.stringValue = asset.name; tile.toolTip = asset.name
-        updateMarks(asset)
+        tile.picture.imageAlignment = .alignBottom
+        updateMarks(asset,width:width)
         tile.picture.image = NSImage(systemSymbolName:asset.missing ? "exclamationmark.triangle" : "photo",accessibilityDescription:asset.name)
         tile.needsLayout = true
         task = Task { [weak self] in

@@ -1,0 +1,139 @@
+{
+  "features" : [
+    "refractivity"
+  ],
+  "fill" : {
+    "solid" : "srgb:0.98737,0.98737,0.98737,1.00000"
+  },
+  "groups" : [
+    {
+      "blur-material" : null,
+      "hidden" : true,
+      "layers" : [
+        {
+          "hidden" : true,
+          "image-name" : "as2.svg",
+          "name" : "as2",
+          "position" : {
+            "scale" : 3.02,
+            "translation-in-points" : [
+              2.326332833035849e-07,
+              -27
+            ]
+          }
+        }
+      ],
+      "name" : "AS",
+      "refractivity" : {
+        "depth" : 0,
+        "enabled" : true,
+        "strength" : 0.53
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.64
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.53
+      }
+    },
+    {
+      "blur-material" : 0.2,
+      "hidden" : false,
+      "layers" : [
+        {
+          "image-name" : "矢量 5.svg",
+          "name" : "矢量 5",
+          "opacity" : 0.9,
+          "position" : {
+            "scale" : 0.9,
+            "translation-in-points" : [
+              3.100481167098792,
+              55.25496754113715
+            ]
+          }
+        }
+      ],
+      "refractivity" : {
+        "depth" : 0,
+        "enabled" : true,
+        "strength" : 0.5
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.3
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.76
+      }
+    },
+    {
+      "blur-material" : 0.2,
+      "hidden" : false,
+      "layers" : [
+        {
+          "image-name" : "矢量 6.svg",
+          "name" : "矢量 6",
+          "opacity" : 0.7,
+          "position" : {
+            "scale" : 0.9,
+            "translation-in-points" : [
+              -0.03259001237006487,
+              -10
+            ]
+          }
+        }
+      ],
+      "name" : "Group",
+      "refractivity" : {
+        "depth" : 0,
+        "enabled" : true,
+        "strength" : 0.8714453125
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.3
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 1
+      }
+    },
+    {
+      "blur-material" : null,
+      "hidden" : false,
+      "layers" : [
+        {
+          "image-name" : "矢量 7.svg",
+          "name" : "矢量 7",
+          "opacity" : 0.65,
+          "position" : {
+            "scale" : 0.9,
+            "translation-in-points" : [
+              0.6053723949374898,
+              -41.26972430331989
+            ]
+          }
+        }
+      ],
+      "shadow" : {
+        "kind" : "layer-color",
+        "opacity" : 0.3
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 1
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}

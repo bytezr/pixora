@@ -51,7 +51,6 @@ test_images/
 # Keep reviewed native design assets despite the general image ignore rule
 !Native/Design/*.png
 
-# Selected native application icon assets
-!Native/Resources/Assets.xcassets/AppIcon.appiconset/*.png
-
-!Native/Resources/XpixDockIcon.png
+# The app icon is an Icon Composer document; its layer art must not be swept up
+# by the image rules above.
+!Native/Resources/AppIcon.icon/**

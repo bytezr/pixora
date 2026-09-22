@@ -1,11 +1,8 @@
 import AppKit
 
 final class XpixAppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        // Supply the Dock image directly instead of relying on LaunchServices' cached
-        // asset-catalog icon while development builds replace the same app bundle.
-        guard let url = Bundle.main.url(forResource: "XpixDockIcon", withExtension: "png"),
-              let icon = NSImage(contentsOf: url) else { return }
-        NSApplication.shared.applicationIconImage = icon
-    }
+    // The icon comes from `AppIcon.icon`, which macOS 26 renders itself: shape, grid
+    // inset, shadow and the light, dark and tinted variants. Assigning
+    // `applicationIconImage` here replaced all of that with one flat bitmap, which is
+    // what made the icon sit oversized in the Dock and in ⌘-Tab.
 }
