@@ -5,6 +5,8 @@
 *.so
 *.dylib
 xpix
+.claude/
+docs/
 
 # Test binary, built with `go test -c`
 *.test
