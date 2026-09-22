@@ -69,8 +69,13 @@ struct PhotoCommands: Commands {
                     model.query.minimumRating = rating
                 }.keyboardShortcut(KeyEquivalent(Character(String(rating))),modifiers:[.command,.option])
             }
+            Divider()
+            Button("为当前范围分类") { model.classify() }
+                .disabled(model.scanning || model.operating)
+            Button("显示全部分类") { model.query.tag = nil }.disabled(model.query.tag == nil)
+            Divider()
             Button("清除筛选") {
-                model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil
+                model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil; model.query.tag = nil
             }.keyboardShortcut("a",modifiers:[.command,.option])
         }
     }

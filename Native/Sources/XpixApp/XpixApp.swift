@@ -33,6 +33,7 @@ struct LibraryView: View {
         .onChange(of:model.query.label) { reload() }
         .onChange(of:model.query.sort) { reload() }
         .onChange(of:model.query.scope) { reload() }
+        .onChange(of:model.query.tag) { reload() }
         .sheet(item:Binding(get:{ model.preview },set:{ if model.preview?.id != $0?.id { model.preview = $0 } })) { asset in PreviewView(asset:asset,selectionCount:model.selected.count,service:model.thumbnails,previous:{ model.navigate(-1) },next:{ model.navigate(1) },mark:{ rating,flag in model.mark(rating:rating,flag:flag) }) }
         .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
@@ -66,21 +67,28 @@ struct LibraryView: View {
                 if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.navigation) }
             }
     }
+    private func tabIcon(_ mode: NavigatorMode) -> some View {
+        Image(systemName:mode.symbol).help(mode.title).accessibilityLabel(mode.title)
+    }
     /// The navigator is a real `TabView`, so the strip above the list is the
     /// system's own tab bar — glass on macOS 26, the standard bar before it —
     /// rather than a hand-built segmented control imitating one.
     @ViewBuilder private var navigatorTabs: some View {
         if #available(macOS 15.0, *) {
             TabView(selection:$model.navigator) {
-                Tab(NavigatorMode.folders.title,systemImage:NavigatorMode.folders.symbol,value:NavigatorMode.folders) { folderTree }
-                Tab(NavigatorMode.search.title,systemImage:NavigatorMode.search.symbol,value:NavigatorMode.search) { searchList }
-                Tab(NavigatorMode.filter.title,systemImage:NavigatorMode.filter.symbol,value:NavigatorMode.filter) { filterList }
+                // Icons only: four titles crowd a 220 pt sidebar, and the symbols
+                // already say folders, search, filter, tags.
+                Tab(value:NavigatorMode.folders) { folderTree } label: { tabIcon(.folders) }
+                Tab(value:NavigatorMode.search) { searchList } label: { tabIcon(.search) }
+                Tab(value:NavigatorMode.filter) { filterList } label: { tabIcon(.filter) }
+                Tab(value:NavigatorMode.tags) { tagList } label: { tabIcon(.tags) }
             }
         } else {
             TabView(selection:$model.navigator) {
-                folderTree.tabItem { Label(NavigatorMode.folders.title,systemImage:NavigatorMode.folders.symbol) }.tag(NavigatorMode.folders)
-                searchList.tabItem { Label(NavigatorMode.search.title,systemImage:NavigatorMode.search.symbol) }.tag(NavigatorMode.search)
-                filterList.tabItem { Label(NavigatorMode.filter.title,systemImage:NavigatorMode.filter.symbol) }.tag(NavigatorMode.filter)
+                folderTree.tabItem { tabIcon(.folders) }.tag(NavigatorMode.folders)
+                searchList.tabItem { tabIcon(.search) }.tag(NavigatorMode.search)
+                filterList.tabItem { tabIcon(.filter) }.tag(NavigatorMode.filter)
+                tagList.tabItem { tabIcon(.tags) }.tag(NavigatorMode.tags)
             }
         }
     }
@@ -114,13 +122,28 @@ struct LibraryView: View {
                 TextField("搜索文件名",text:$model.query.search)
                     .textFieldStyle(.roundedBorder).focused($searchFocused)
                     .accessibilityLabel("搜索文件名")
-                scopePicker
+                control("范围") { scopePicker }
                 Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
                 if !model.query.search.isEmpty { Button("清除搜索") { model.query.search = "" } }
             }
         }.listStyle(.sidebar)
             .onAppear { searchFocused = true }
             .onChange(of:model.searchFocusRequest) { searchFocused = true }
+    }
+    /// One row shape for every navigator control: a fixed label column and a
+    /// control that takes all the rest. Left to themselves the pop-ups size to
+    /// their own widest title, so the scope, rating, flag and label rows each
+    /// ended up a different width.
+    private func control<Content: View>(_ title: String,@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing:8) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+                .frame(width:36,alignment:.leading)
+            Spacer(minLength:0)
+            // The system pop-up keeps its own width — it is an `NSPopUpButton` and
+            // sizes to its widest title — so the row aligns it to the trailing edge
+            // instead, with nothing between it and the section margin.
+            content().labelsHidden().fixedSize()
+        }
     }
     /// The scope governs both the search and the filters, so it sits in both
     /// navigator tabs instead of hiding in one of them.
@@ -139,12 +162,42 @@ struct LibraryView: View {
     private var filterList: some View {
         List {
             Section("筛选") {
-                scopePicker
-                Picker("评分",selection:$model.query.minimumRating) { Text("全部").tag(0); ForEach(1...5,id:\.self) { Text("\($0) 星及以上").tag($0) } }
-                Picker("旗标",selection:$model.query.flag) { Text("全部").tag(Optional<Int>.none); Text("保留").tag(Optional(1)); Text("未标记").tag(Optional(0)); Text("拒绝").tag(Optional(-1)) }
-                Picker("色标",selection:$model.query.label) { Text("全部").tag(Optional<Int>.none); ForEach(0...5,id:\.self) { Text(labelNames[$0]).tag(Optional($0)) } }
+                control("范围") { scopePicker }
+                control("评分") {
+                    Picker("评分",selection:$model.query.minimumRating) { Text("全部").tag(0); ForEach(1...5,id:\.self) { Text("\($0) 星及以上").tag($0) } }
+                }
+                control("旗标") {
+                    Picker("旗标",selection:$model.query.flag) { Text("全部").tag(Int?.none); Text("保留").tag(Int?(1)); Text("未标记").tag(Int?(0)); Text("拒绝").tag(Int?(-1)) }
+                }
+                control("色标") {
+                    Picker("色标",selection:$model.query.label) { Text("全部").tag(Int?.none); ForEach(0...5,id:\.self) { Text(labelNames[$0]).tag(Int?($0)) } }
+                }
                 Button("清除筛选") { model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil }
                     .disabled(!model.filtersActive)
+            }
+        }.listStyle(.sidebar)
+    }
+    /// Categories come from the system's vision model, so the list starts empty and
+    /// stays that way until the user asks for a pass over the library.
+    private var tagList: some View {
+        List(selection:$model.query.tag) {
+            Section("分类") {
+                if model.tagCounts.isEmpty {
+                    Text("尚未分类。点按下方按钮，用系统的图像识别为当前范围内的照片归类；识别在本机完成，不上传照片。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.tagCounts) { tag in
+                        HStack {
+                            Label(tag.name,systemImage:"tag")
+                            Spacer(minLength:8)
+                            Text("\(tag.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }.tag(tag.name)
+                    }
+                }
+                if model.query.tag != nil { Button("显示全部分类") { model.query.tag = nil } }
+                Button(model.scanning ? "正在分类…" : "为当前范围分类") { model.classify() }
+                    .disabled(model.scanning || model.operating)
+                Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
             }
         }.listStyle(.sidebar)
     }

@@ -119,7 +119,10 @@ public actor PhotoRepository {
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
     }
-    public func query(_ query: PhotoQuery, offset: Int = 0, limit: Int = 300) throws -> PhotoPage {
+    /// The scope and filters as one predicate, shared by the page query and the
+    /// category counts. The counts leave the category filter out, so choosing one
+    /// category does not zero the others.
+    private func predicate(_ query: PhotoQuery,includingTag: Bool = true) -> (String,[Any]) {
         var whereSQL = ["rating>=?"]; var values: [Any] = [query.minimumRating]
         if let root = query.rootID { whereSQL.append("root_id=?"); values.append(root) }
         if let directory = query.directory, query.scope != .library {
@@ -135,7 +138,13 @@ public actor PhotoRepository {
         if !query.search.isEmpty { whereSQL.append("instr(lower(filename),lower(?))>0"); values.append(query.search) }
         if let flag = query.flag { whereSQL.append("flag=?"); values.append(flag) }
         if let label = query.label { whereSQL.append("label=?"); values.append(label) }
-        let predicate = whereSQL.joined(separator: " AND ")
+        if includingTag, let tag = query.tag {
+            whereSQL.append("id IN (SELECT asset_id FROM asset_tags WHERE tag_id=?)"); values.append(tag)
+        }
+        return (whereSQL.joined(separator: " AND "),values)
+    }
+    public func query(_ query: PhotoQuery, offset: Int = 0, limit: Int = 300) throws -> PhotoPage {
+        let (predicate,values) = self.predicate(query)
         let count = try statement("SELECT count(*) FROM assets WHERE \(predicate)",values)
         guard sqlite3_step(count) == SQLITE_ROW else { sqlite3_finalize(count); throw failure() }
         let total = Int(sqlite3_column_int64(count,0)); sqlite3_finalize(count)
@@ -149,5 +158,34 @@ public actor PhotoRepository {
             assets.append(asset)
         }
         return PhotoPage(assets: assets,total: total)
+    }
+    public func tagCounts(_ query: PhotoQuery) throws -> [TagCount] {
+        let (predicate,values) = self.predicate(query,includingTag: false)
+        let s = try statement("""
+        SELECT tags.name,count(*) FROM asset_tags JOIN tags ON tags.id=asset_tags.tag_id
+        WHERE asset_tags.asset_id IN (SELECT id FROM assets WHERE \(predicate))
+        GROUP BY tags.name ORDER BY count(*) DESC,tags.name
+        """,values)
+        defer { sqlite3_finalize(s) }
+        var counts: [TagCount] = []
+        while sqlite3_step(s) == SQLITE_ROW { counts.append(TagCount(name:string(s,0),count:Int(sqlite3_column_int64(s,1)))) }
+        return counts
+    }
+    /// Replaces each asset's categories outright: classifying again must correct a
+    /// previous answer rather than pile a second one on top of it. One transaction
+    /// for the whole batch — a per-photo transaction made a library take minutes.
+    public func setTags(_ categories: [String:Set<String>]) throws {
+        guard !categories.isEmpty else { return }
+        try execute("BEGIN IMMEDIATE")
+        do {
+            for (assetID,names) in categories {
+                try execute("DELETE FROM asset_tags WHERE asset_id=?",[assetID])
+                for name in names {
+                    try execute("INSERT OR IGNORE INTO tags(id,name) VALUES(?,?)",[name,name])
+                    try execute("INSERT OR IGNORE INTO asset_tags(asset_id,tag_id) VALUES(?,?)",[assetID,name])
+                }
+            }
+            try execute("COMMIT")
+        } catch { try? execute("ROLLBACK"); throw error }
     }
 }

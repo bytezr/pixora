@@ -55,6 +55,8 @@ public struct PhotoQuery: Sendable {
     /// Nil allows library-wide queries; a value is the directory `scope` applies to.
     public var directory: String?
     public var scope: PhotoScope = .folder
+    /// A content category from `PhotoClassifier`, matched against `asset_tags`.
+    public var tag: String?
     public var search = ""
     public var minimumRating = 0
     public var flag: Int?
@@ -63,6 +65,14 @@ public struct PhotoQuery: Sendable {
     public init() {}
 }
 public struct PhotoPage: Sendable { public var assets: [Asset]; public var total: Int }
+/// How many photos in the current scope carry a category. The name is the id:
+/// categories come from one fixed list, so there is nothing else to key them by.
+public struct TagCount: Identifiable, Sendable, Equatable {
+    public var name: String
+    public var count: Int
+    public var id: String { name }
+    public init(name: String,count: Int) { self.name = name; self.count = count }
+}
 public struct ScanProgress: Sendable {
     public var discovered: Int
     public var indexed: Int

@@ -198,6 +198,55 @@ final class LibraryTests: XCTestCase {
         let filtered = try await repo.query(query)
         XCTAssertEqual(filtered.total,0)
     }
+    func testClassifierMapsIdentifiersAndFacesToCategories() throws {
+        // Substring matching, so a vocabulary change moves a photo rather than
+        // losing it: "cityscape" has to reach 城市 without being listed itself.
+        XCTAssertEqual(PhotoClassifier.categories(identifiers:["cityscape","skyscraper"],hasFace:false),["城市"])
+        XCTAssertEqual(PhotoClassifier.categories(identifiers:["mountain_range","sky"],hasFace:false),["风光"])
+        // A face outranks the classifier: a portrait against a hillside reads as
+        // landscape far more often than as a person.
+        XCTAssertTrue(PhotoClassifier.categories(identifiers:["mountain_range"],hasFace:true).contains("人像"))
+        // Nothing recognised means no category at all, not a junk bucket.
+        XCTAssertTrue(PhotoClassifier.categories(identifiers:["quartz","abstraction"],hasFace:false).isEmpty)
+        // Substring matching filed all of these wrongly: sky/skyscraper,
+        // tree/street, room/mushroom, man/germany.
+        XCTAssertFalse(PhotoClassifier.categories(identifiers:["skyscraper"],hasFace:false).contains("风光"))
+        XCTAssertFalse(PhotoClassifier.categories(identifiers:["street"],hasFace:false).contains("植物"))
+        XCTAssertFalse(PhotoClassifier.categories(identifiers:["mushroom"],hasFace:false).contains("室内"))
+        XCTAssertFalse(PhotoClassifier.categories(identifiers:["germany"],hasFace:false).contains("人像"))
+    }
+    func testTagFilterAndCountsFollowTheScope() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        let child = photos.appendingPathComponent("child")
+        try FileManager.default.createDirectory(at:child,withIntermediateDirectories:true)
+        try fixture(photos.appendingPathComponent("top.jpg"))
+        try fixture(child.appendingPathComponent("deep.jpg"))
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos); let access = try FolderAccess(root:root)
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        var query = PhotoQuery(); query.rootID = root.id
+        let assets = try await repo.query(query).assets
+        let top = try XCTUnwrap(assets.first { $0.name == "top.jpg" })
+        let deep = try XCTUnwrap(assets.first { $0.name == "deep.jpg" })
+        try await repo.setTags([top.id:["城市","夜景"],deep.id:["风光"]])
+        query.directory = access.url.path; query.scope = .folder
+        let folderCounts = try await repo.tagCounts(query)
+        XCTAssertEqual(folderCounts,[TagCount(name:"城市",count:1),TagCount(name:"夜景",count:1)])
+        query.scope = .subtree
+        let subtreeCounts = try await repo.tagCounts(query)
+        XCTAssertEqual(subtreeCounts.map(\.name).sorted(),["城市","夜景","风光"].sorted())
+        query.tag = "风光"
+        let filtered = try await repo.query(query)
+        XCTAssertEqual(filtered.assets.map(\.name),["deep.jpg"])
+        // Counts ignore the chosen category, or picking one would empty the list.
+        let countsWhileFiltered = try await repo.tagCounts(query)
+        XCTAssertEqual(countsWhileFiltered.count,3)
+        // Classifying again replaces an answer instead of adding to it.
+        try await repo.setTags([top.id:["室内"]])
+        query.tag = "城市"
+        let stale = try await repo.query(query)
+        XCTAssertEqual(stale.total,0)
+    }
     func testMarkExportWritesSidecarsOnlyForMarkedPhotos() async throws {
         let base = try sandbox(); let photos = base.appendingPathComponent("photos")
         try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)

@@ -5,10 +5,15 @@ import PhotoLibrary
 /// The sidebar shows one of three mutually exclusive modes; a single enum keeps
 /// them from drifting into contradictory boolean state.
 enum NavigatorMode: String, CaseIterable, Identifiable {
-    case folders, search, filter
+    case folders, search, filter, tags
     var id: String { rawValue }
-    var title: String { switch self { case .folders: "文件夹"; case .search: "搜索"; case .filter: "筛选" } }
-    var symbol: String { switch self { case .folders: "folder"; case .search: "magnifyingglass"; case .filter: "line.3.horizontal.decrease.circle" } }
+    var title: String { switch self { case .folders: "文件夹"; case .search: "搜索"; case .filter: "筛选"; case .tags: "分类" } }
+    var symbol: String {
+        switch self {
+        case .folders: "folder"; case .search: "magnifyingglass"
+        case .filter: "line.3.horizontal.decrease"; case .tags: "tag"
+        }
+    }
 }
 
 /// Finder's two useful views for judging photos: a grid of thumbnails, or one
@@ -77,9 +82,9 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     }
     func zoomThumbnails(_ delta: Double) { thumbnailSize = min(240,max(130,thumbnailSize + delta)) }
     func clearSearchAndFilters() {
-        query.search = ""; query.minimumRating = 0; query.flag = nil; query.label = nil
+        query.search = ""; query.minimumRating = 0; query.flag = nil; query.label = nil; query.tag = nil
     }
-    var filtersActive: Bool { query.minimumRating != 0 || query.flag != nil || query.label != nil }
+    var filtersActive: Bool { query.minimumRating != 0 || query.flag != nil || query.label != nil || query.tag != nil }
     @Published var selection: Set<String> = []
     @Published var query = PhotoQuery()
     @Published var total = 0
@@ -101,6 +106,9 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     let repository: PhotoRepository
     let thumbnails: ThumbnailService
     let markExport = PhotoMarkExport()
+    let classifier = PhotoClassifier()
+    /// How many photos in the current scope carry each category.
+    @Published var tagCounts: [TagCount] = []
     let histograms: HistogramService
     let indexer: PhotoIndexer
     let fileOperations: PhotoFileOperations
@@ -154,6 +162,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             guard generation == refreshGeneration else { return }
             folders = currentFolder.flatMap { folderChildren[$0.id] } ?? rootFolders
             total = result.total; assets = result.assets
+            tagCounts = (try? await repository.tagCounts(request)) ?? []
             if let shown = preview, let updated = assets.first(where: { $0.id == shown.id }) { preview = updated }
             selection.formIntersection(Set(assets.map(\.id) + folders.map(\.id)))
         } catch { self.error = error.localizedDescription }
@@ -305,6 +314,34 @@ enum HistogramMode: String, CaseIterable, Identifiable {
                     error = "部分文件未写入：\n" + report.failures.prefix(5).joined(separator:"\n")
                 }
             } catch { self.error = error.localizedDescription }
+        }
+    }
+    /// Classifies everything the current scope matches, not just the page on
+    /// screen, and reuses the scan's progress and cancel button — it is the same
+    /// kind of long pass over the library.
+    func classify() {
+        guard !scanning && !operating else { return }
+        scanning = true; scanStatus.text = "正在分类…"
+        scanTask = Task {
+            defer { scanning = false; scanTask = nil }
+            do {
+                let targets = try await exportTargets()
+                var pending: [String:Set<String>] = [:]
+                var done = 0
+                for asset in targets {
+                    if Task.isCancelled { break }
+                    done += 1
+                    guard !asset.missing else { continue }
+                    // The 512 px preview is what the grid already cached.
+                    guard let image = try? await thumbnails.image(for:asset,pixels:512) else { continue }
+                    pending[asset.id] = (try? await classifier.categories(for:image)) ?? []
+                    if pending.count >= 200 { try await repository.setTags(pending); pending = [:] }
+                    if done % 20 == 0 { scanStatus.text = "正在分类：\(done)/\(targets.count)" }
+                }
+                if !pending.isEmpty { try await repository.setTags(pending) }
+                scanStatus.text = Task.isCancelled ? "分类已取消，已完成的部分保留" : "分类完成：\(done) 张"
+                await refresh()
+            } catch { scanStatus.text = "分类未完成"; self.error = error.localizedDescription }
         }
     }
     func trashSelected() {
