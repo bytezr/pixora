@@ -26,14 +26,6 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     var body: some View {
         NavigationSplitView { sidebar } detail: { detail }
-        // A drawer over the window, not a sheet: it slides in from the trailing
-        // edge and keeps the window's own layout rather than opening a small panel
-        // in the middle of it.
-        .overlay(alignment:.trailing) {
-            if model.exporting {
-                ExportDrawer(model:model).transition(.move(edge:.trailing))
-            }
-        }
         .task { await model.start() }
         .onChange(of:model.query.search) { reload() }
         .onChange(of:model.query.minimumRating) { reload() }
@@ -275,14 +267,23 @@ struct LibraryView: View {
     /// both the padding used here and the scroll insets handed to `PhotoGrid`.
     private var detail: some View {
         VStack(spacing:0) {
-            ZStack {
+            ZStack(alignment:.trailing) {
                 ContentCanvas.color.ignoresSafeArea(edges:.top)
-                content
+                // The drawer pushes the photos aside rather than covering them: the
+                // content slides left, off under the sidebar, and comes back when
+                // the drawer leaves. The sidebar itself is never covered — it is
+                // how you change what is about to be exported.
+                content.offset(x:model.exporting ? -ChromeMetrics.drawerShift : 0)
                 GlassGroup(spacing:0) {
                     VStack(spacing:0) {
                         markingBar
                         Spacer(minLength:0)
                     }
+                }
+                if model.exporting {
+                    ExportDrawer(model:model)
+                        .containerRelativeFrame(.horizontal) { width,_ in min(max(560,width * 0.66),1000) }
+                        .transition(.move(edge:.trailing))
                 }
             }
             statusBar

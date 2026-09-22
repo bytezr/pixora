@@ -109,10 +109,11 @@ actor PhotoExportService {
 }
 
 /// A drawer rather than a sheet: exporting is a workspace, not a question. It
-/// slides in over the window and keeps the main window's own shape — content on
-/// the left, a settings column on the right, one status bar along the bottom —
-/// so there is no second visual language to learn. Every preset previews live,
-/// because a film preset is not something anyone can pick from a name.
+/// slides in over the content column only — the sidebar stays put and in reach —
+/// and keeps the main window's own shape: content on the left, a settings column
+/// on the right, one status bar along the bottom, so there is no second visual
+/// language to learn. Every preset previews live, because a film preset is not
+/// something anyone can pick from a name.
 struct ExportDrawer: View {
     var model: LibraryModel
     @State private var settings = ExportSettings()
@@ -126,6 +127,7 @@ struct ExportDrawer: View {
     private var targets: [Asset] { model.selected }
     var body: some View {
         VStack(spacing:0) {
+            topBar
             HStack(spacing:0) {
                 preview
                 Divider()
@@ -139,6 +141,20 @@ struct ExportDrawer: View {
             (settings,configuration) = model.exportConfiguration()
             await reload()
         }
+    }
+    /// The way back is a button, not a keystroke someone has to know about.
+    private var topBar: some View {
+        HStack(spacing:10) {
+            Button { close() } label: { Label("返回",systemImage:"chevron.left") }
+                .help("返回照片浏览 Esc").accessibilityLabel("返回")
+            Text("导出 \(targets.count) 张").font(.headline)
+            Spacer(minLength:8)
+            Text(subject?.name ?? "").font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .controlSize(.small)
+        .padding(.horizontal,12).frame(height:38)
+        .background(.regularMaterial)
     }
     /// The content area, and like the content area it is the photo that fills it.
     private var preview: some View {
@@ -221,11 +237,9 @@ struct ExportDrawer: View {
     /// The same fixed, opaque bar the main window ends with.
     private var statusBar: some View {
         HStack(spacing:12) {
-            Text("导出 \(targets.count) 张").monospacedDigit().fixedSize()
-            Text(subject?.name ?? "").lineLimit(1).truncationMode(.middle)
+            Text(destination?.path ?? "未选择导出目录").lineLimit(1).truncationMode(.middle)
             Spacer(minLength:8)
             if !status.isEmpty { Text(status).lineLimit(1) }
-            Button("取消") { close() }.keyboardShortcut(.cancelAction)
             Button("导出") { export() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(busy || destination == nil || targets.isEmpty)

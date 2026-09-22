@@ -90,6 +90,9 @@ enum ChromeMetrics {
     /// Height of the gallery's filmstrip: one row of cells plus the section inset.
     static let filmstripThumbnail: CGFloat = 84
     static var filmstrip: CGFloat { filmstripThumbnail + 28 + 16 }
+    /// How far the photos slide aside when the export drawer opens: enough to read
+    /// as being pushed, not so far that the grid is gone.
+    static let drawerShift: CGFloat = 140
     static var top: CGFloat { gap + markingHeight + gap }
     /// Only the marking bar floats now; nothing overlaps the bottom of the grid.
     static var bottom: CGFloat { gap }
