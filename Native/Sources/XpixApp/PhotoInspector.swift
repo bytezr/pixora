@@ -14,6 +14,8 @@ import PhotoLibrary
 /// marking is the keyboard or the right button.
 struct InspectorView: View {
     var model: LibraryModel
+    /// One per viewing session, so the photos on screen zoom together.
+    @State private var zoom = ZoomSync()
     private var assets: [Asset] { model.inspected }
     private var focused: Asset? { assets.first { $0.id == model.inspectorFocus } ?? assets.first }
     var body: some View {
@@ -40,7 +42,7 @@ struct InspectorView: View {
         }
     }
     private func tile(_ asset: Asset,alone: Bool = false) -> some View {
-        InspectorTile(asset:asset,service:model.thumbnails,
+        InspectorTile(asset:asset,service:model.thumbnails,zoom:zoom,
                       // With one photo there is nothing to choose between, so it
                       // carries no selection ring.
                       selected:!alone && asset.id == focused?.id,
@@ -89,6 +91,7 @@ enum InspectorMetrics {
 private struct InspectorTile: View {
     let asset: Asset
     let service: ThumbnailService
+    let zoom: ZoomSync
     let selected: Bool
     var focus: () -> Void
     var menu: () -> NSMenu
@@ -97,7 +100,7 @@ private struct InspectorTile: View {
     var body: some View {
         VStack(spacing:6) {
             ZStack {
-                if let image { ZoomableImage(image:image,focus:focus,menu:menu) }
+                if let image { ZoomableImage(image:image,sync:zoom,focus:focus,menu:menu) }
                 else if let failure {
                     ContentUnavailableView("无法预览",systemImage:"photo.badge.exclamationmark",description:Text(failure))
                 } else { ProgressView() }
@@ -132,14 +135,34 @@ private struct InspectorTile: View {
     }
 }
 
+/// Comparing means looking at the same thing in each photo, so zooming or panning
+/// one moves them all. The scroll views talk to each other directly rather than
+/// through SwiftUI state: routing a scroll notch through a view update would
+/// rebuild every photo on screen while the wheel is still turning.
+@MainActor final class ZoomSync {
+    private let views = NSHashTable<ZoomScrollView>.weakObjects()
+    func register(_ view: ZoomScrollView) { views.add(view) }
+    func broadcast(from origin: ZoomScrollView,magnification: CGFloat,centre: CGPoint) {
+        for view in views.allObjects where view !== origin {
+            view.apply(magnification:magnification,centre:centre)
+        }
+    }
+}
+
 /// Fit on arrival, then pinch or wheel to zoom. `NSScrollView` gives trackpad
 /// magnification for free; the wheel has to be taken over, since its default is
 /// to scroll a photo that has nowhere to scroll until it is zoomed in.
 struct ZoomableImage: NSViewRepresentable {
     let image: NSImage
+    var sync: ZoomSync
     var focus: () -> Void
     var menu: () -> NSMenu
-    func makeNSView(context: Context) -> ZoomScrollView { ZoomScrollView() }
+    func makeNSView(context: Context) -> ZoomScrollView {
+        let view = ZoomScrollView()
+        view.sync = sync
+        sync.register(view)
+        return view
+    }
     func updateNSView(_ view: ZoomScrollView,context: Context) {
         view.focusHandler = focus
         view.menuHandler = menu
@@ -150,15 +173,20 @@ struct ZoomableImage: NSViewRepresentable {
 final class ZoomScrollView: NSScrollView {
     var focusHandler: (() -> Void)?
     var menuHandler: (() -> NSMenu)?
+    weak var sync: ZoomSync?
+    private var applying = false
     private let picture = NSImageView()
     private var lastViewport = NSSize.zero
+    private var drag: (mouse: NSPoint,bounds: NSPoint)?
     override init(frame: NSRect) {
         super.init(frame:frame)
         drawsBackground = false
         hasHorizontalScroller = false; hasVerticalScroller = false
         allowsMagnification = true
-        // Fit is the floor: zooming out past the whole photo shows nothing useful.
-        minMagnification = 1; maxMagnification = 12
+        // Half the fitted size is the floor. Making fit the floor meant the very
+        // first thing anyone tried in the viewer — scrolling down to zoom out —
+        // did nothing at all, which reads as broken rather than as a limit.
+        minMagnification = 0.5; maxMagnification = 12
         picture.imageScaling = .scaleProportionallyUpOrDown
         documentView = picture
     }
@@ -168,27 +196,62 @@ final class ZoomScrollView: NSScrollView {
         picture.image = image
         magnification = 1; lastViewport = .zero; needsLayout = true
     }
-    /// The document view is the viewport, and magnification does the rest: the
-    /// photo is always fitted before it is zoomed.
+    /// The document view is the viewport, and magnification does the rest.
+    ///
+    /// The viewport is read off `bounds`, never `contentSize`: `contentSize` is
+    /// the clip view's, which *shrinks as the photo is magnified*. Measuring it
+    /// here made every zoom look like a resize on the next layout pass, which
+    /// reset the magnification to 1 — the zoom appeared not to work at all.
     override func layout() {
         super.layout()
-        let viewport = contentSize
+        let viewport = bounds.size
         guard viewport.width > 0,viewport.height > 0,viewport != lastViewport else { return }
         lastViewport = viewport
         picture.setFrameSize(viewport)
+        // Only a real resize returns the photo to fit.
         magnification = 1
     }
+    /// Scrolling always zooms, whatever reported it. Deciding between zoom and pan
+    /// by the device was the bug: a Magic Mouse and a trackpad both report precise
+    /// deltas, so "wheel" scrolling panned as soon as the first notch had zoomed
+    /// in. Panning a zoomed photo is dragging it, which no device is ambiguous
+    /// about. The precise-delta scale is far smaller because those arrive by the
+    /// dozen per gesture.
     override func scrollWheel(with event: NSEvent) {
-        // A trackpad reports precise deltas and should pan the zoomed photo; a
-        // mouse wheel reports coarse ones and zooms.
-        guard !event.hasPreciseScrollingDeltas else { super.scrollWheel(with:event); return }
-        zoom(to:magnification * (1 + event.scrollingDeltaY * 0.05),at:event)
+        let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.004 : 0.05)
+        guard delta != 0 else { return }
+        zoom(to:magnification * (1 + delta),at:event)
+    }
+    /// `NSScrollView` handles pinch itself, but only within its own limits; going
+    /// through the same clamp keeps the trackpad and the wheel in step.
+    override func magnify(with event: NSEvent) {
+        zoom(to:magnification * (1 + event.magnification),at:event)
     }
     override func mouseDown(with event: NSEvent) {
         focusHandler?()
+        drag = (event.locationInWindow,contentView.bounds.origin)
         super.mouseDown(with:event)
         guard event.clickCount == 2 else { return }
         zoom(to:magnification > 1.01 ? 1 : 3,at:event)
+    }
+    /// Drag to pan the zoomed photo. Measured from where the drag started in window
+    /// coordinates, which do not move under the drag the way the clip view's own do,
+    /// and where y grows upward: dragging up brings the lower part of the photo into
+    /// view, so the visible rect moves down.
+    override func mouseDragged(with event: NSEvent) {
+        // Below 1 the whole photo is on screen and there is nothing to pan to.
+        guard magnification > 1,let drag else { return }
+        let proposed = NSPoint(x:drag.bounds.x - (event.locationInWindow.x - drag.mouse.x) / magnification,
+                               y:drag.bounds.y - (event.locationInWindow.y - drag.mouse.y) / magnification)
+        // `setBoundsOrigin` ignores the document's edges; the clip view knows them.
+        let constrained = contentView.constrainBoundsRect(NSRect(origin:proposed,size:contentView.bounds.size))
+        contentView.setBoundsOrigin(constrained.origin)
+        reflectScrolledClipView(contentView)
+        publish()
+    }
+    override func mouseUp(with event: NSEvent) {
+        drag = nil
+        super.mouseUp(with:event)
     }
     /// Right-clicking a photo also makes it the focused one, so what the menu acts
     /// on and what the keyboard acts on are never two different photos.
@@ -199,6 +262,30 @@ final class ZoomScrollView: NSScrollView {
     private func zoom(to factor: CGFloat,at event: NSEvent) {
         let point = contentView.convert(event.locationInWindow,from:nil)
         setMagnification(max(minMagnification,min(maxMagnification,factor)),centeredAt:point)
+        publish()
+    }
+    /// Where the visible rect sits as a fraction of the photo, which is what lets
+    /// photos of different shapes follow each other.
+    private var unitCentre: CGPoint {
+        let document = picture.frame.size
+        guard document.width > 0,document.height > 0 else { return CGPoint(x:0.5,y:0.5) }
+        return CGPoint(x:contentView.bounds.midX / document.width,y:contentView.bounds.midY / document.height)
+    }
+    private func publish() {
+        guard !applying else { return }
+        sync?.broadcast(from:self,magnification:magnification,centre:unitCentre)
+    }
+    func apply(magnification factor: CGFloat,centre: CGPoint) {
+        applying = true
+        defer { applying = false }
+        magnification = max(minMagnification,min(maxMagnification,factor))
+        let document = picture.frame.size
+        let visible = contentView.bounds.size
+        let origin = NSPoint(x:centre.x * document.width - visible.width / 2,
+                             y:centre.y * document.height - visible.height / 2)
+        let constrained = contentView.constrainBoundsRect(NSRect(origin:origin,size:visible))
+        contentView.setBoundsOrigin(constrained.origin)
+        reflectScrolledClipView(contentView)
     }
 }
 
