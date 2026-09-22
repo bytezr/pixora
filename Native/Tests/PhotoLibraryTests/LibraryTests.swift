@@ -167,6 +167,67 @@ final class LibraryTests: XCTestCase {
         query.directory = folders.last!.path; query.search = ""
         let emptyPage = try await repo.query(query); XCTAssertEqual(emptyPage.total,0)
     }
+    func testSubtreeAndLibraryScopesReachDescendantsWithoutCatchingSiblings() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        let child = photos.appendingPathComponent("child")
+        let deep = child.appendingPathComponent("deep")
+        // A sibling whose name starts with the scoped directory's name: a prefix
+        // range that forgot the separator would sweep it in.
+        let sibling = photos.appendingPathComponent("child-extra")
+        for directory in [photos,child,deep,sibling] { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true) }
+        try fixture(photos.appendingPathComponent("top.jpg"))
+        try fixture(child.appendingPathComponent("mid.jpg"))
+        try fixture(deep.appendingPathComponent("low.jpg"))
+        try fixture(sibling.appendingPathComponent("stranger.jpg"))
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos); let access = try FolderAccess(root:root)
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        var query = PhotoQuery(); query.rootID = root.id
+        query.directory = access.url.appendingPathComponent("child").path
+        query.scope = .folder
+        let folderOnly = try await repo.query(query)
+        XCTAssertEqual(folderOnly.assets.map(\.name),["mid.jpg"])
+        query.scope = .subtree
+        let subtree = try await repo.query(query)
+        XCTAssertEqual(subtree.assets.map(\.name).sorted(),["low.jpg","mid.jpg"])
+        query.scope = .library
+        let library = try await repo.query(query)
+        XCTAssertEqual(library.total,4)
+        // The library scope ignores the directory it was given, not the filters.
+        query.minimumRating = 1
+        let filtered = try await repo.query(query)
+        XCTAssertEqual(filtered.total,0)
+    }
+    func testMarkExportWritesSidecarsOnlyForMarkedPhotos() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        try fixture(photos.appendingPathComponent("rated.jpg"))
+        try fixture(photos.appendingPathComponent("plain.jpg"))
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos)
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        var query = PhotoQuery(); query.rootID = root.id
+        let assets = try await repo.query(query).assets
+        let rated = try XCTUnwrap(assets.first { $0.name == "rated.jpg" })
+        try await repo.mark(ids:[rated.id],rating:3,label:2)
+        let marked = try await repo.query(query).assets
+        let report = await PhotoMarkExport().export(marked)
+        XCTAssertEqual(report.written,1)
+        XCTAssertTrue(report.failures.isEmpty)
+        // The sidecar replaces the extension, and an unmarked photo gets none.
+        let sidecar = photos.appendingPathComponent("rated.xmp")
+        XCTAssertTrue(FileManager.default.fileExists(atPath:sidecar.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:photos.appendingPathComponent("plain.xmp").path))
+        let text = try String(contentsOf:sidecar,encoding:.utf8)
+        XCTAssertTrue(text.contains("<xmp:Rating>3</xmp:Rating>"))
+        XCTAssertTrue(text.contains("<xmp:Label>Yellow</xmp:Label>"))
+        XCTAssertFalse(text.contains("pixora:Flag"))
+        // A reject travels as Lightroom writes it, not as the star count it kept.
+        var rejected = rated; rejected.rating = 4; rejected.flag = -1
+        let rejectedText = PhotoMarkExport.document(for:rejected)
+        XCTAssertTrue(rejectedText.contains("<xmp:Rating>-1</xmp:Rating>"))
+        XCTAssertTrue(rejectedText.contains("<pixora:Flag>reject</pixora:Flag>"))
+    }
     func testVersionOneMigrationPreservesMarksAndAddsDirectoryQuery() async throws {
         let base = try sandbox(); let photos = base.appendingPathComponent("photos")
         try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)

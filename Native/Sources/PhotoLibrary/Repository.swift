@@ -122,7 +122,16 @@ public actor PhotoRepository {
     public func query(_ query: PhotoQuery, offset: Int = 0, limit: Int = 300) throws -> PhotoPage {
         var whereSQL = ["rating>=?"]; var values: [Any] = [query.minimumRating]
         if let root = query.rootID { whereSQL.append("root_id=?"); values.append(root) }
-        if let directory = query.directory { whereSQL.append("parent_path=?"); values.append(directory) }
+        if let directory = query.directory, query.scope != .library {
+            if query.scope == .folder { whereSQL.append("parent_path=?"); values.append(directory) }
+            else {
+                // Descendants as a prefix range over the indexed `parent_path`: '/' is
+                // 0x2F, so everything below `dir/` sorts under `dir0`. A LIKE would
+                // scan the table instead of seeking the index.
+                whereSQL.append("(parent_path=? OR (parent_path>=? AND parent_path<?))")
+                values.append(directory); values.append(directory + "/"); values.append(directory + "0")
+            }
+        }
         if !query.search.isEmpty { whereSQL.append("instr(lower(filename),lower(?))>0"); values.append(query.search) }
         if let flag = query.flag { whereSQL.append("flag=?"); values.append(flag) }
         if let label = query.label { whereSQL.append("label=?"); values.append(label) }

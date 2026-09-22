@@ -100,6 +100,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     let scanStatus = ScanStatus()
     let repository: PhotoRepository
     let thumbnails: ThumbnailService
+    let markExport = PhotoMarkExport()
     let histograms: HistogramService
     let indexer: PhotoIndexer
     let fileOperations: PhotoFileOperations
@@ -133,18 +134,26 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
+    /// A library-wide query belongs to no folder, so it drops both constraints and
+    /// is the one scope that has something to show before a folder is chosen.
+    private var request: PhotoQuery {
+        var request = query
+        if request.scope == .library { request.rootID = nil; request.directory = nil }
+        return request
+    }
     func refresh(resetPage: Bool = false) async {
         if resetPage { page = 0 }
         refreshGeneration += 1; let generation = refreshGeneration
-        guard let folder = currentFolder else {
+        let request = request
+        guard currentFolder != nil || request.scope == .library else {
             folders = rootFolders; assets = []; total = 0; selection = []; return
         }
-        let request = query
         do {
-            await loadChildren(folder)
+            if let folder = currentFolder { await loadChildren(folder) }
             let result = try await repository.query(request,offset:page * 300,limit:300)
             guard generation == refreshGeneration else { return }
-            folders = folderChildren[folder.id] ?? []; total = result.total; assets = result.assets
+            folders = currentFolder.flatMap { folderChildren[$0.id] } ?? rootFolders
+            total = result.total; assets = result.assets
             if let shown = preview, let updated = assets.first(where: { $0.id == shown.id }) { preview = updated }
             selection.formIntersection(Set(assets.map(\.id) + folders.map(\.id)))
         } catch { self.error = error.localizedDescription }
@@ -259,6 +268,45 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The selection if there is one, otherwise everything the current query
+    /// matches — what is on screen is only the first page of it.
+    private func exportTargets() async throws -> [Asset] {
+        if !selected.isEmpty { return selected }
+        let request = request
+        var all: [Asset] = []
+        while true {
+            let page = try await repository.query(request,offset:all.count,limit:1000)
+            all += page.assets
+            if page.assets.isEmpty || all.count >= page.total { break }
+        }
+        return all
+    }
+    /// One-way: the marks are written out as sidecars so other tools can read them.
+    /// Nothing is read back and no original is touched.
+    func exportMarks() {
+        guard !scanning && !operating else { return }
+        operating = true
+        Task {
+            defer { operating = false }
+            do {
+                let marked = try await exportTargets().filter(PhotoMarkExport.carriesMarks)
+                guard !marked.isEmpty else { error = "所选范围内没有带标记的照片"; return }
+                let alert = NSAlert()
+                alert.messageText = "为 \(marked.count) 张照片写入 XMP 边车文件？"
+                alert.informativeText = "边车与原文件同名、扩展名为 .xmp，写在原文件旁边。原文件不会被修改；同名的已有边车会被覆盖。"
+                alert.addButton(withTitle:"写入"); alert.addButton(withTitle:"取消")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                scanStatus.text = "正在写入 XMP…"
+                let report = await markExport.export(marked) { [weak self] done,total in
+                    await MainActor.run { self?.scanStatus.text = "正在写入 XMP：\(done)/\(total)" }
+                }
+                scanStatus.text = "已写入 \(report.written) 个 XMP 边车文件"
+                if !report.failures.isEmpty {
+                    error = "部分文件未写入：\n" + report.failures.prefix(5).joined(separator:"\n")
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
     func trashSelected() {
         guard !scanning && !operating else { return }
         let items = selected; guard !items.isEmpty else { return }

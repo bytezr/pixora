@@ -41,10 +41,20 @@ public struct Asset: Codable, Identifiable, Sendable {
     public var name: String { url.lastPathComponent }
 }
 public enum PhotoSort: String, CaseIterable, Sendable { case filename, captureTime, modified, rating }
+/// How far a query reaches. `parent_path` is indexed, so a subtree is a prefix
+/// range over it rather than a recursive walk of the filesystem.
+public enum PhotoScope: String, CaseIterable, Identifiable, Sendable {
+    case folder, subtree, library
+    public var id: String { rawValue }
+    public var title: String {
+        switch self { case .folder: "当前文件夹"; case .subtree: "包含子文件夹"; case .library: "整个资料库" }
+    }
+}
 public struct PhotoQuery: Sendable {
     public var rootID: String?
-    /// Nil allows library-wide queries; a value matches immediate children only.
+    /// Nil allows library-wide queries; a value is the directory `scope` applies to.
     public var directory: String?
+    public var scope: PhotoScope = .folder
     public var search = ""
     public var minimumRating = 0
     public var flag: Int?

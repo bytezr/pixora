@@ -32,6 +32,7 @@ struct LibraryView: View {
         .onChange(of:model.query.flag) { reload() }
         .onChange(of:model.query.label) { reload() }
         .onChange(of:model.query.sort) { reload() }
+        .onChange(of:model.query.scope) { reload() }
         .sheet(item:Binding(get:{ model.preview },set:{ if model.preview?.id != $0?.id { model.preview = $0 } })) { asset in PreviewView(asset:asset,selectionCount:model.selected.count,service:model.thumbnails,previous:{ model.navigate(-1) },next:{ model.navigate(1) },mark:{ rating,flag in model.mark(rating:rating,flag:flag) }) }
         .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
@@ -110,20 +111,35 @@ struct LibraryView: View {
     private var searchList: some View {
         List {
             Section("搜索") {
-                TextField("搜索当前文件夹",text:$model.query.search)
+                TextField("搜索文件名",text:$model.query.search)
                     .textFieldStyle(.roundedBorder).focused($searchFocused)
-                    .accessibilityLabel("搜索当前文件夹")
-                Text("范围：\(model.currentFolder?.name ?? "请先选择文件夹")，不含子文件夹。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("搜索文件名")
+                scopePicker
+                Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
                 if !model.query.search.isEmpty { Button("清除搜索") { model.query.search = "" } }
             }
         }.listStyle(.sidebar)
             .onAppear { searchFocused = true }
             .onChange(of:model.searchFocusRequest) { searchFocused = true }
     }
+    /// The scope governs both the search and the filters, so it sits in both
+    /// navigator tabs instead of hiding in one of them.
+    private var scopePicker: some View {
+        Picker("范围",selection:$model.query.scope) {
+            ForEach(PhotoScope.allCases) { scope in Text(scope.title).tag(scope) }
+        }
+    }
+    private var scopeDescription: String {
+        switch model.query.scope {
+        case .folder: "范围：\(model.currentFolder?.name ?? "请先选择文件夹")，不含子文件夹。"
+        case .subtree: "范围：\(model.currentFolder?.name ?? "请先选择文件夹") 及其全部子文件夹。"
+        case .library: "范围：资料库中的所有目录。"
+        }
+    }
     private var filterList: some View {
         List {
             Section("筛选") {
+                scopePicker
                 Picker("评分",selection:$model.query.minimumRating) { Text("全部").tag(0); ForEach(1...5,id:\.self) { Text("\($0) 星及以上").tag($0) } }
                 Picker("旗标",selection:$model.query.flag) { Text("全部").tag(Optional<Int>.none); Text("保留").tag(Optional(1)); Text("未标记").tag(Optional(0)); Text("拒绝").tag(Optional(-1)) }
                 Picker("色标",selection:$model.query.label) { Text("全部").tag(Optional<Int>.none); ForEach(0...5,id:\.self) { Text(labelNames[$0]).tag(Optional($0)) } }
@@ -250,7 +266,7 @@ struct LibraryView: View {
                 actions: { Button("添加文件夹…",action:model.addFolder) }
         } else if !model.query.search.isEmpty || model.filtersActive {
             ContentUnavailableView { Label("没有匹配的照片",systemImage:"magnifyingglass") }
-                description: { Text("当前范围：\(model.currentFolder?.name ?? "资料库")，不含子文件夹。") }
+                description: { Text(scopeDescription) }
                 actions: {
                     if !model.query.search.isEmpty { Button("清除搜索") { model.query.search = "" } }
                     if model.filtersActive { Button("清除筛选") { model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil } }

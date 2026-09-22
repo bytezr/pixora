@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotoLibrary
 
 /// Every action the window offers needs a menu or keyboard entry point, so the
 /// toolbar-only and mouse-only controls are mirrored here.
@@ -27,6 +28,10 @@ struct PhotoCommands: Commands {
                 .keyboardShortcut("-",modifiers:.command).disabled(model.thumbnailSize <= 130)
         }
         CommandMenu("浏览") {
+            Picker("搜索与筛选范围",selection:$model.query.scope) {
+                ForEach(PhotoScope.allCases) { scope in Text(scope.title).tag(scope) }
+            }
+            Divider()
             Button("返回上一级") { model.goUp() }
                 .keyboardShortcut(.upArrow,modifiers:.command).disabled(!model.canGoUp)
             Button("显示所有位置") { model.openFolder(nil) }
@@ -51,6 +56,9 @@ struct PhotoCommands: Commands {
                     Button(labelNames[label]) { model.mark(label:label) }.disabled(model.selected.isEmpty)
                 }
             }
+            Divider()
+            Button("导出标记为 XMP 边车…") { model.exportMarks() }
+                .disabled(model.scanning || model.operating)
             Divider()
             Button("移到废纸篓…") { model.trashSelected() }
                 .keyboardShortcut(.delete,modifiers:.command).disabled(model.selected.isEmpty)
