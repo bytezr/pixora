@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import Observation
 import PhotoLibrary
+import XpixConfig
 
 /// The sidebar shows one of three mutually exclusive modes; a single enum keeps
 /// them from drifting into contradictory boolean state.
@@ -117,6 +118,8 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     let thumbnails: ThumbnailService
     let markExport = PhotoMarkExport()
     let classifier = PhotoClassifier()
+    @ObservationIgnored let exportService = PhotoExportService()
+    var exporting = false
     /// How many photos in the current scope carry each category.
     var tagCounts: [TagCount] = []
     let histograms: HistogramService
@@ -407,6 +410,28 @@ enum HistogramMode: String, CaseIterable, Identifiable {
                 await refresh()
             } catch { scanStatus.text = "分类未完成"; self.error = error.localizedDescription }
         }
+    }
+    /// The export settings live beside the index, in the app's own container, in
+    /// the CLI's TOML format: one file describes both, and the CLI's parser simply
+    /// ignores the `[export]` section the app adds. Written on first read so there
+    /// is something to open rather than a path to create by hand.
+    private var exportConfigurationURL: URL {
+        let base = (try? FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true))
+            ?? URL(fileURLWithPath:NSTemporaryDirectory())
+        return base.appendingPathComponent("XpixNative",isDirectory:true).appendingPathComponent("export.toml")
+    }
+    func exportConfiguration() -> (ExportSettings,Configuration) {
+        let url = exportConfigurationURL
+        if !FileManager.default.fileExists(atPath:url.path) {
+            try? FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try? ExportSettings.template.write(to:url,atomically:true,encoding:.utf8)
+        }
+        let text = (try? String(contentsOf:url,encoding:.utf8)) ?? ExportSettings.template
+        return (ExportSettings.parse(text),(try? Configuration.parse(text)) ?? Configuration())
+    }
+    func revealExportConfiguration() {
+        _ = exportConfiguration()
+        NSWorkspace.shared.activateFileViewerSelecting([exportConfigurationURL])
     }
     func trashSelected() {
         guard !scanning && !operating else { return }

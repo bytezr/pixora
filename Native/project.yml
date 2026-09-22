@@ -5,6 +5,10 @@ options:
 packages:
   PhotoLibrary:
     path: .
+  # The CLI's processing core, linked rather than copied: film presets, watermark
+  # and the filename template engine all come from it.
+  xpix:
+    path: ..
 targets:
   XpixNative:
     type: application
@@ -15,6 +19,8 @@ targets:
     dependencies:
       - package: PhotoLibrary
         product: PhotoLibrary
+      - package: xpix
+        product: XpixCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xpix.native

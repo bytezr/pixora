@@ -198,6 +198,36 @@ final class LibraryTests: XCTestCase {
         let filtered = try await repo.query(query)
         XCTAssertEqual(filtered.total,0)
     }
+    func testExportSettingsReadOnlyTheirOwnSection() throws {
+        let settings = ExportSettings.parse(ExportSettings.template)
+        XCTAssertEqual(settings.preset,"")
+        XCTAssertEqual(settings.watermark,"{{.Model}}")
+        XCTAssertEqual(settings.filename,"{{.name}}_{{.preset}}")
+        // Keys outside [export] belong to the CLI and must not be picked up: both
+        // sections have a `position`-shaped world of their own, and reading across
+        // them would make one file mean two different things.
+        let mixed = """
+        [export]
+        preset = "VV"
+        [watermark]
+        preset = "NN"
+        opacity = 0.7
+        """
+        XCTAssertEqual(ExportSettings.parse(mixed).preset,"VV")
+        // Comments, bare values and stray whitespace all survive.
+        let loose = """
+        [export]
+          preset = NEG   # 尾注释
+        filename = "{{.name}}"
+        # watermark = "忽略我"
+        """
+        let parsed = ExportSettings.parse(loose)
+        XCTAssertEqual(parsed.preset,"NEG")
+        XCTAssertEqual(parsed.filename,"{{.name}}")
+        XCTAssertEqual(parsed.watermark,"")
+        // A file with no [export] section at all still yields usable defaults.
+        XCTAssertEqual(ExportSettings.parse("[output]\nformat = \"png\""),ExportSettings())
+    }
     func testShiftClickSelectsRunsAndKeepsWhatWasPickedOut() throws {
         // A run forwards, and the same run backwards.
         XCTAssertEqual(GridSelection.extending([3],from:3,to:5),[3,4,5])

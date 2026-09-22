@@ -34,6 +34,7 @@ struct LibraryView: View {
         .onChange(of:model.query.sort) { reload() }
         .onChange(of:model.query.scope) { reload() }
         .onChange(of:model.query.tag) { reload() }
+        .sheet(isPresented:$model.exporting) { ExportView(model:model) }
         .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
             Button("移除资料库目录",role:.destructive) { if let root = pendingRemoval { model.remove(root) }; pendingRemoval = nil }
@@ -286,6 +287,12 @@ struct LibraryView: View {
                     .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
             }
             ToolbarItem(placement:.primaryAction) { viewModePicker }
+            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
+            ToolbarItemGroup(placement:.primaryAction) {
+                Button { model.exporting = true } label: { Label("导出",systemImage:"square.and.arrow.up") }
+                    .disabled(model.selection.isEmpty || model.scanning || model.operating)
+                    .help("导出所选照片：胶片预设、水印与文件名模板")
+            }
         }
     }
     /// Finder's view switcher: one segmented control, icons only, top right.
