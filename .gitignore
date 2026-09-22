@@ -11,6 +11,7 @@ xpix
 
 # Output of the go coverage tool
 *.out
+target/
 
 # Dependency directories
 vendor/
