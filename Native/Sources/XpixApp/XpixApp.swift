@@ -300,20 +300,31 @@ struct LibraryView: View {
             }
             statusBar
         }
-        .navigationTitle(model.currentFolder?.name ?? "Pixora")
+        .navigationTitle(model.exporting ? "导出 \(model.selected.count) 张" : (model.currentFolder?.name ?? "Pixora"))
+        // The content's toolbar items belong to the content, so they leave with it
+        // and a back button takes their place — the swap the App Store makes when
+        // you open an app. The sidebar's own item stays: the sidebar is still there.
         .toolbar {
             ToolbarItemGroup(placement:.navigation) {
-                Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }
-                    .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
-            }
-            ToolbarItem(placement:.primaryAction) { viewModePicker }
-            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
-            ToolbarItemGroup(placement:.primaryAction) {
-                Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
-                    Label("导出",systemImage:"square.and.arrow.up")
+                if model.exporting {
+                    Button { withAnimation(.smooth(duration:0.25)) { model.exporting = false } } label: {
+                        Label("返回",systemImage:"chevron.left")
+                    }.help("返回照片浏览 Esc").accessibilityLabel("返回")
+                } else {
+                    Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }
+                        .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
                 }
-                    .disabled(model.selection.isEmpty || model.scanning || model.operating)
-                    .help("导出所选照片：胶片预设、水印与文件名模板")
+            }
+            if !model.exporting {
+                ToolbarItem(placement:.primaryAction) { viewModePicker }
+                if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
+                ToolbarItemGroup(placement:.primaryAction) {
+                    Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
+                        Label("导出",systemImage:"square.and.arrow.up")
+                    }
+                        .disabled(model.selection.isEmpty || model.scanning || model.operating)
+                        .help("导出所选照片：胶片预设、水印与文件名模板")
+                }
             }
         }
     }

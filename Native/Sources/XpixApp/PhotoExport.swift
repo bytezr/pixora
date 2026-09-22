@@ -128,13 +128,7 @@ struct ExportDrawer: View {
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:0) {
-                // The bar floats over the photo exactly where the marking bar
-                // floated over the grid: the photos and their bar leave together,
-                // and this arrives in the space they left.
-                ZStack(alignment:.top) {
-                    preview
-                    topBar
-                }
+                preview
                 Divider()
                 settingsColumn
             }
@@ -147,31 +141,13 @@ struct ExportDrawer: View {
             await reload()
         }
     }
-    /// The way back is a button, not a keystroke someone has to know about.
-    private var topBar: some View {
-        HStack(spacing:10) {
-            // Bordered, like the toolbar button that opened the drawer: one is the
-            // way in and the other the way out.
-            Button { close() } label: { Label("返回",systemImage:"chevron.left") }
-                .buttonStyle(.bordered)
-                .help("返回照片浏览 Esc").accessibilityLabel("返回")
-            Text("导出 \(targets.count) 张").font(.callout.weight(.medium))
-            Spacer(minLength:8)
-            Text(subject?.name ?? "").font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle)
-        }
-        .controlSize(.small)
-        .padding(.horizontal,10).frame(height:ChromeMetrics.markingHeight)
-        .glassBar(Capsule())
-        .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
-    }
     /// The content area, and like the content area it is the photo that fills it.
     private var preview: some View {
         ZStack {
             ContentCanvas.color
             if let large {
                 Image(nsImage:large).resizable().interpolation(.high).scaledToFit()
-                    .padding(.top,ChromeMetrics.top).padding([.horizontal,.bottom],ChromeMetrics.margin)
+                    .padding(ChromeMetrics.margin)
             } else if subject == nil {
                 ContentUnavailableView("没有可导出的照片",systemImage:"square.and.arrow.up")
             } else {
@@ -246,6 +222,7 @@ struct ExportDrawer: View {
     /// The same fixed, opaque bar the main window ends with.
     private var statusBar: some View {
         HStack(spacing:12) {
+            Text(subject?.name ?? "").lineLimit(1).truncationMode(.middle).fixedSize()
             Text(destination?.path ?? "未选择导出目录").lineLimit(1).truncationMode(.middle)
             Spacer(minLength:8)
             if !status.isEmpty { Text(status).lineLimit(1) }
