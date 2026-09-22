@@ -48,8 +48,7 @@ struct LibraryView: View {
     /// bar; wrapping the column in a `VStack` with a hand-placed `NSVisualEffectView`
     /// suppressed that and left the title row as a separate opaque band.
     private var sidebar: some View {
-        sidebarList
-            .safeAreaInset(edge:.top) { navigatorTabs }
+        navigatorTabs
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:0) {
                     SidebarPanel(title:"拍摄信息",symbol:"info.circle",expanded:$model.infoExpanded) { informationPanel }
@@ -68,26 +67,26 @@ struct LibraryView: View {
                 if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.navigation) }
             }
     }
-    /// A segmented control, not a `TabView`: the system's tab strip sizes itself to
-    /// its tabs and stays centred, and an icon-only tab draws nothing at all on
-    /// macOS. A segmented picker fills the width it is given and shows the symbols.
-    private var navigatorTabs: some View {
-        Picker("导航",selection:$model.navigator) {
-            ForEach(NavigatorMode.allCases) { mode in
-                Image(systemName:mode.symbol).accessibilityLabel(mode.title).tag(mode)
+    /// A real `TabView`, with the system's own strip. On macOS that strip draws
+    /// titles only: `.automatic`, `.grouped` and `.tabBarOnly` were each tried and
+    /// every one of them dropped the `Tab` symbols. The symbols stay in the calls
+    /// for the accessibility label and for the pre-15 `.tabItem` path; nobody
+    /// should spend another afternoon looking for a style that shows them.
+    @ViewBuilder private var navigatorTabs: some View {
+        if #available(macOS 15.0, *) {
+            TabView(selection:$model.navigator) {
+                Tab(NavigatorMode.folders.title,systemImage:NavigatorMode.folders.symbol,value:NavigatorMode.folders) { folderTree }
+                Tab(NavigatorMode.search.title,systemImage:NavigatorMode.search.symbol,value:NavigatorMode.search) { searchList }
+                Tab(NavigatorMode.filter.title,systemImage:NavigatorMode.filter.symbol,value:NavigatorMode.filter) { filterList }
+                Tab(NavigatorMode.tags.title,systemImage:NavigatorMode.tags.symbol,value:NavigatorMode.tags) { tagList }
             }
-        }
-        .pickerStyle(.segmented).labelsHidden()
-        .frame(maxWidth:.infinity)
-        .padding(.horizontal,10).padding(.vertical,6)
-        .help("文件夹 / 搜索 / 筛选 / 分类")
-    }
-    @ViewBuilder private var sidebarList: some View {
-        switch model.navigator {
-        case .folders: folderTree
-        case .search: searchList
-        case .filter: filterList
-        case .tags: tagList
+        } else {
+            TabView(selection:$model.navigator) {
+                folderTree.tabItem { Label(NavigatorMode.folders.title,systemImage:NavigatorMode.folders.symbol) }.tag(NavigatorMode.folders)
+                searchList.tabItem { Label(NavigatorMode.search.title,systemImage:NavigatorMode.search.symbol) }.tag(NavigatorMode.search)
+                filterList.tabItem { Label(NavigatorMode.filter.title,systemImage:NavigatorMode.filter.symbol) }.tag(NavigatorMode.filter)
+                tagList.tabItem { Label(NavigatorMode.tags.title,systemImage:NavigatorMode.tags.symbol) }.tag(NavigatorMode.tags)
+            }
         }
     }
 

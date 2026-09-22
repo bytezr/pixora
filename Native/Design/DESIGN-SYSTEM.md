@@ -48,7 +48,11 @@
 - Canvas 画出来的图形对 VoiceOver 不可见，因此直方图另附文字描述：暗部/中间调/亮部占比，以及超过 0.5% 时的暗部与高光溢出。
 - 当前窗口默认 `1400 × 900 pt`、最小 `1050 × 650 pt`，作为第一阶段验证尺寸；后续缩小最小窗口需先解决工具栏溢出。
 - 侧栏保留 `220 / 280 / 380 pt` 的最小、理想、最大宽度，支持拖动及显隐。系统侧栏的行高与图标尺寸不强行固定。[8]
-- 侧栏模式切换用**满宽的分段 `Picker`**（仅图标），不是 `TabView`：系统标签条按自身标签宽度居中、撑不满侧栏，而纯图标的 `Tab` 在 macOS 上根本不出图。分段控件能填满给它的宽度并正常显示 SF Symbol；名称由 `accessibilityLabel` 补齐。
+- 侧栏模式切换用系统 `TabView`（macOS 15+ 的 `Tab`，之前用 `tabItem`），**只显示文字**。这是实测后的取舍，不是疏漏：
+  - macOS 的 SwiftUI 标签条不画 `Tab` 的 symbol，`.automatic`、`.grouped`、`.tabBarOnly` 三种样式逐一试过，无一例外；纯图标的 `Tab`（label 里只放 `Image`）则整段空白。
+  - 分段 `Picker` 只认 `Image` 或 `Text`，给 `Label` 只出文字。
+  - 想要「图标 + 文字 + 满宽」只能用 `NSSegmentedControl`（每段可同时 `setImage`/`setLabel`，`segmentDistribution = .fillEqually`），代价是自己承接一个 AppKit 控件；实现见 git 历史。
+  结论：保留系统 `TabView` 与纯文字标签条。`Tab` 调用里仍写着 systemImage，供辅助功能与 macOS 14 的 `.tabItem` 路径使用。
 - 文件夹、搜索、筛选、分类是同一侧栏的四个模式，切换**不清除**当前目录、选择、筛选条件和已选分类。列表的 selection 绑定必须忽略写入的 nil：`List` 在自己消失时会把 nil 写回绑定，直接绑到模型会导致每次切标签页就重置（目录树与分类页都踩过）。
 - 侧栏的筛选与开关类控件统一为「固定 36 pt 标签列 + 右对齐系统 `Picker`」一种行型：标签左对齐，控件靠 `Spacer` 推到行尾、`fixedSize()` 保持自身固有宽度，右边缘与区块右侧齐平、不留间隙。`NSPopUpButton` 的宽度按最长选项文本决定且无法撑开，因此这里对齐的是右边缘而非宽度。这里**不能用 `Picker`**：它背后是 `NSPopUpButton`，按自身最长选项文本取固有宽度，再在给定 frame 里居中，于是四个控件四个宽度、各自居中；改用 `Menu` + `.menuStyle(.button)`（`NavigatorPicker`），按钮会填满给它的 frame。自绘的 chevron 配 `menuIndicator(.hidden)`，选中项在菜单里仍有对勾。
 - 搜索与筛选默认仅作用于当前目录照片；明确显示搜索范围。子目录保持可导航，不因照片评分筛选而消失。
