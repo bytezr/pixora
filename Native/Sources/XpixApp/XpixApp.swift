@@ -48,7 +48,8 @@ struct LibraryView: View {
     /// bar; wrapping the column in a `VStack` with a hand-placed `NSVisualEffectView`
     /// suppressed that and left the title row as a separate opaque band.
     private var sidebar: some View {
-        navigatorTabs
+        sidebarList
+            .safeAreaInset(edge:.top) { navigatorTabs }
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:0) {
                     SidebarPanel(title:"拍摄信息",symbol:"info.circle",expanded:$model.infoExpanded) { informationPanel }
@@ -67,29 +68,26 @@ struct LibraryView: View {
                 if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.navigation) }
             }
     }
-    private func tabIcon(_ mode: NavigatorMode) -> some View {
-        Image(systemName:mode.symbol).help(mode.title).accessibilityLabel(mode.title)
+    /// A segmented control, not a `TabView`: the system's tab strip sizes itself to
+    /// its tabs and stays centred, and an icon-only tab draws nothing at all on
+    /// macOS. A segmented picker fills the width it is given and shows the symbols.
+    private var navigatorTabs: some View {
+        Picker("导航",selection:$model.navigator) {
+            ForEach(NavigatorMode.allCases) { mode in
+                Image(systemName:mode.symbol).accessibilityLabel(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented).labelsHidden()
+        .frame(maxWidth:.infinity)
+        .padding(.horizontal,10).padding(.vertical,6)
+        .help("文件夹 / 搜索 / 筛选 / 分类")
     }
-    /// The navigator is a real `TabView`, so the strip above the list is the
-    /// system's own tab bar — glass on macOS 26, the standard bar before it —
-    /// rather than a hand-built segmented control imitating one.
-    @ViewBuilder private var navigatorTabs: some View {
-        if #available(macOS 15.0, *) {
-            TabView(selection:$model.navigator) {
-                // Icons only: four titles crowd a 220 pt sidebar, and the symbols
-                // already say folders, search, filter, tags.
-                Tab(value:NavigatorMode.folders) { folderTree } label: { tabIcon(.folders) }
-                Tab(value:NavigatorMode.search) { searchList } label: { tabIcon(.search) }
-                Tab(value:NavigatorMode.filter) { filterList } label: { tabIcon(.filter) }
-                Tab(value:NavigatorMode.tags) { tagList } label: { tabIcon(.tags) }
-            }
-        } else {
-            TabView(selection:$model.navigator) {
-                folderTree.tabItem { tabIcon(.folders) }.tag(NavigatorMode.folders)
-                searchList.tabItem { tabIcon(.search) }.tag(NavigatorMode.search)
-                filterList.tabItem { tabIcon(.filter) }.tag(NavigatorMode.filter)
-                tagList.tabItem { tabIcon(.tags) }.tag(NavigatorMode.tags)
-            }
+    @ViewBuilder private var sidebarList: some View {
+        switch model.navigator {
+        case .folders: folderTree
+        case .search: searchList
+        case .filter: filterList
+        case .tags: tagList
         }
     }
 
@@ -180,7 +178,10 @@ struct LibraryView: View {
     /// Categories come from the system's vision model, so the list starts empty and
     /// stays that way until the user asks for a pass over the library.
     private var tagList: some View {
-        List(selection:$model.query.tag) {
+        List(selection:Binding(get:{ model.query.tag }) { name in
+            guard let name, name != model.query.tag else { return }
+            model.query.tag = name
+        }) {
             Section("分类") {
                 if model.tagCounts.isEmpty {
                     Text("尚未分类。点按下方按钮，用系统的图像识别为当前范围内的照片归类；识别在本机完成，不上传照片。")
