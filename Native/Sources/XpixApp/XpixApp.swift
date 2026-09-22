@@ -23,6 +23,7 @@ import PhotoLibrary
 struct LibraryView: View {
     @Bindable var model: LibraryModel
     @State private var pendingRemoval: FolderRoot?
+    @State private var contentWidth: CGFloat = 0
     @FocusState private var searchFocused: Bool
     var body: some View {
         NavigationSplitView { sidebar } detail: { detail }
@@ -269,11 +270,11 @@ struct LibraryView: View {
         VStack(spacing:0) {
             ZStack(alignment:.trailing) {
                 ContentCanvas.color.ignoresSafeArea(edges:.top)
-                // The drawer pushes the photos aside rather than covering them: the
-                // content slides left, off under the sidebar, and comes back when
-                // the drawer leaves. The sidebar itself is never covered — it is
-                // how you change what is about to be exported.
-                content.offset(x:model.exporting ? -ChromeMetrics.drawerShift : 0)
+                // The drawer pushes the photos right out of the column rather than
+                // covering them, so nothing shows through from underneath. The
+                // sidebar is never covered — it is how you change what is about to
+                // be exported.
+                content.offset(x:model.exporting ? -contentWidth : 0)
                 GlassGroup(spacing:0) {
                     VStack(spacing:0) {
                         markingBar
@@ -282,8 +283,15 @@ struct LibraryView: View {
                 }
                 if model.exporting {
                     ExportDrawer(model:model)
-                        .containerRelativeFrame(.horizontal) { width,_ in min(max(560,width * 0.66),1000) }
+                        .frame(maxWidth:.infinity)
                         .transition(.move(edge:.trailing))
+                }
+            }
+            // The column's own width, which is how far the photos have to travel to
+            // be gone rather than half in view.
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onChange(of:proxy.size.width,initial:true) { contentWidth = proxy.size.width }
                 }
             }
             statusBar

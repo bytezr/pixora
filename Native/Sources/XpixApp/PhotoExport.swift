@@ -145,15 +145,17 @@ struct ExportDrawer: View {
     /// The way back is a button, not a keystroke someone has to know about.
     private var topBar: some View {
         HStack(spacing:10) {
+            // Same shape and weight as the toolbar button that opened the drawer:
+            // one is the way in and the other the way out.
             Button { close() } label: { Label("返回",systemImage:"chevron.left") }
+                .buttonStyle(.bordered)
                 .help("返回照片浏览 Esc").accessibilityLabel("返回")
             Text("导出 \(targets.count) 张").font(.headline)
             Spacer(minLength:8)
             Text(subject?.name ?? "").font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
         }
-        .controlSize(.small)
-        .padding(.horizontal,12).frame(height:38)
+        .padding(.horizontal,12).frame(height:44)
         .background(.regularMaterial)
     }
     /// The content area, and like the content area it is the photo that fills it.
