@@ -59,10 +59,8 @@ struct LibraryView: View {
             .navigationSplitViewColumnWidth(min:220,ideal:280,max:380)
             .toolbar {
                 ToolbarItemGroup(placement:.navigation) {
-                    if !model.exporting {
-                        Button(action:model.addFolder) { Label("添加文件夹",systemImage:"folder.badge.plus") }
-                            .disabled(model.scanning || model.operating).help("添加文件夹")
-                    }
+                    Button(action:model.addFolder) { Label("添加文件夹",systemImage:"folder.badge.plus") }
+                        .disabled(model.scanning || model.operating).help("添加文件夹")
                 }
                 // Separates the sidebar's group from the detail column's, which is
                 // what stops the leading item being clipped against the divider.
@@ -269,61 +267,65 @@ struct LibraryView: View {
     /// photos scroll under Liquid Glass the way system apps do. `ChromeMetrics` is
     /// both the padding used here and the scroll insets handed to `PhotoGrid`.
     private var detail: some View {
-        VStack(spacing:0) {
-            ZStack(alignment:.trailing) {
-                ContentCanvas.color.ignoresSafeArea(edges:.top)
-                // The drawer pushes the photos right out of the column rather than
-                // covering them, so nothing shows through from underneath — and the
-                // marking bar goes with them, because it belongs to the photos and
-                // because its place is where the drawer's own bar arrives. The
-                // sidebar is never covered: it is how you change what is about to
-                // be exported.
-                ZStack {
-                    content
-                    GlassGroup(spacing:0) {
-                        VStack(spacing:0) {
-                            markingBar
-                            Spacer(minLength:0)
-                        }
-                    }
-                }.offset(x:model.exporting ? -contentWidth : 0)
-                if model.exporting {
-                    ExportDrawer(model:model)
-                        .frame(maxWidth:.infinity)
-                        .transition(.move(edge:.trailing))
-                }
+        ZStack(alignment:.trailing) {
+            ContentCanvas.color.ignoresSafeArea(edges:.top)
+            // Everything the column owns travels together: its action bar, its
+            // marking bar, the photos and the status bar are one block that slides
+            // out, and the drawer is one block that slides in. Nothing cross-fades
+            // and nothing is left standing in an empty toolbar, because none of it
+            // is in the toolbar any more. The sidebar is untouched — it is how you
+            // change what is about to be exported.
+            browseColumn.offset(x:model.exporting ? -contentWidth : 0)
+            if model.exporting {
+                ExportDrawer(model:model)
+                    .frame(maxWidth:.infinity)
+                    .transition(.move(edge:.trailing))
             }
-            // The column's own width, which is how far the photos have to travel to
-            // be gone rather than half in view.
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.onChange(of:proxy.size.width,initial:true) { contentWidth = proxy.size.width }
+        }
+        // The column's own width, which is how far the block has to travel to be
+        // gone rather than half in view.
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of:proxy.size.width,initial:true) { contentWidth = proxy.size.width }
+            }
+        }
+        .navigationTitle(model.currentFolder?.name ?? "Pixora")
+    }
+    /// The browsing column as one block: its own bars included, so it leaves in one
+    /// movement rather than dissolving a piece at a time.
+    private var browseColumn: some View {
+        VStack(spacing:0) {
+            ZStack {
+                content
+                GlassGroup(spacing:0) {
+                    VStack(spacing:0) {
+                        actionBar
+                        markingBar
+                        Spacer(minLength:0)
+                    }
                 }
             }
             statusBar
         }
-        .navigationTitle(model.exporting ? "导出 \(model.selected.count) 张" : (model.currentFolder?.name ?? "Pixora"))
-        // Every toolbar item belongs to browsing, so the whole toolbar empties when
-        // the drawer opens — one button left behind in an otherwise empty bar reads
-        // as forgotten. The way back travels with the drawer instead of appearing
-        // up here, so the drawer arrives as one piece.
-        .toolbar {
-            if !model.exporting {
-                ToolbarItemGroup(placement:.navigation) {
-                    Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }
-                        .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
-                }
-                ToolbarItem(placement:.primaryAction) { viewModePicker }
-                if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
-                ToolbarItemGroup(placement:.primaryAction) {
-                    Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
-                        Label("导出",systemImage:"square.and.arrow.up")
-                    }
-                        .disabled(model.selection.isEmpty || model.scanning || model.operating)
-                        .help("导出所选照片：胶片预设、水印与文件名模板")
-                }
+    }
+    /// What used to be the window toolbar's content-side items, now floating over
+    /// the photos on the same glass as the marking bar.
+    private var actionBar: some View {
+        HStack(spacing:12) {
+            Button { model.scan() } label: { Image(systemName:"arrow.clockwise") }
+                .disabled(model.scanning || model.operating || model.roots.isEmpty)
+                .help("重新扫描").accessibilityLabel("重新扫描")
+            Spacer(minLength:8)
+            viewModePicker.frame(width:88)
+            Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
+                Image(systemName:"square.and.arrow.up")
             }
-        }
+                .disabled(model.selection.isEmpty || model.scanning || model.operating)
+                .help("导出所选照片：胶片预设、水印与文件名模板").accessibilityLabel("导出")
+        }.buttonStyle(.borderless).controlSize(.small)
+            .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
+            .glassBar(Capsule())
+            .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
     }
     /// Finder's view switcher: one segmented control, icons only, top right.
     private var viewModePicker: some View {

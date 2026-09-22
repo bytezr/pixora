@@ -126,18 +126,17 @@ struct ExportDrawer: View {
     private var subject: Asset? { model.selected.first ?? model.assets.first }
     private var targets: [Asset] { model.selected }
     var body: some View {
-        VStack(spacing:0) {
-            HStack(spacing:0) {
-                // The way back rides in with the drawer rather than appearing in the
-                // toolbar: the drawer should arrive as one piece.
-                ZStack(alignment:.top) {
-                    preview
-                    topBar
-                }
-                Divider()
-                settingsColumn
+        HStack(spacing:0) {
+            // The drawer is shaped like the column it replaces: one glass bar
+            // floating on top, the work below it. It has no status bar — the
+            // browsing column's status bar counts photos, and there is nothing
+            // here to count that the bar does not already say.
+            ZStack(alignment:.top) {
+                preview
+                topBar
             }
-            statusBar
+            Divider()
+            settingsColumn
         }
         .background(ContentCanvas.color)
         .onExitCommand { close() }
@@ -149,17 +148,21 @@ struct ExportDrawer: View {
     /// Floats where the marking bar floated over the grid, on the same metrics, so
     /// the bar that left and the bar that arrived occupy one position.
     private var topBar: some View {
-        HStack(spacing:10) {
-            // Bordered, like the toolbar button that opened the drawer: one is the
-            // way in and the other the way out.
-            Button { close() } label: { Label("返回",systemImage:"chevron.left") }
-                .buttonStyle(.bordered)
+        HStack(spacing:12) {
+            Button { close() } label: { Image(systemName:"chevron.left") }
                 .help("返回照片浏览 Esc").accessibilityLabel("返回")
-            Text("导出 \(targets.count) 张").font(.callout.weight(.medium))
+            Text("导出 \(targets.count) 张").monospacedDigit().fixedSize()
+            if !status.isEmpty { Text(status).lineLimit(1) }
             Spacer(minLength:8)
+            Text(destination?.lastPathComponent ?? "未选择目录")
+                .lineLimit(1).truncationMode(.middle)
+                .help(destination?.path ?? "未选择导出目录")
+            Button { export() } label: { Image(systemName:"square.and.arrow.up") }
+                .disabled(busy || destination == nil || targets.isEmpty)
+                .help("导出").accessibilityLabel("开始导出")
         }
-        .controlSize(.small)
-        .padding(.horizontal,10).frame(height:ChromeMetrics.markingHeight)
+        .font(.caption).buttonStyle(.borderless).controlSize(.small)
+        .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
         .glassBar(Capsule())
         .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
     }
@@ -181,6 +184,7 @@ struct ExportDrawer: View {
     private var settingsColumn: some View {
         VStack(alignment:.leading,spacing:0) {
             Text("胶片预设").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .padding(.top,ChromeMetrics.gap)
                 .padding(.horizontal,12).frame(height:ChromeMetrics.panelHeader,alignment:.leading)
             ScrollView {
                 VStack(spacing:8) {
@@ -240,21 +244,6 @@ struct ExportDrawer: View {
             Text(value).font(.caption).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             Spacer(minLength:0)
         }
-    }
-    /// The same fixed, opaque bar the main window ends with.
-    private var statusBar: some View {
-        HStack(spacing:12) {
-            Text(subject?.name ?? "").lineLimit(1).truncationMode(.middle).fixedSize()
-            Text(destination?.path ?? "未选择导出目录").lineLimit(1).truncationMode(.middle)
-            Spacer(minLength:8)
-            if !status.isEmpty { Text(status).lineLimit(1) }
-            Button("导出") { export() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(busy || destination == nil || targets.isEmpty)
-        }
-        .font(.caption).foregroundStyle(.secondary).controlSize(.small)
-        .padding(.horizontal,12).frame(height:34)
-        .background(StatusCanvas.color)
     }
     private func close() {
         guard !busy else { return }
