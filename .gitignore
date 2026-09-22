@@ -19,6 +19,12 @@ vendor/
 # Go workspace file
 go.work
 
+# Agent tooling: downloaded skills and local agent state
+.agents/
+.claude/
+.commandcode/
+skills-lock.json
+
 # IDE
 .idea/
 .vscode/
