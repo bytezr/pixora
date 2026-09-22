@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 import PhotoLibrary
 
 /// The sidebar shows one of three mutually exclusive modes; a single enum keeps
@@ -35,19 +36,21 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     var channels: [HistogramChannel] { switch self { case .luma: [.luma]; case .rgb: [.red,.green,.blue] } }
 }
 
-/// Scan progress changes hundreds of times per scan. Keeping it off `LibraryModel`
-/// means only the status views redraw instead of the whole window.
-@MainActor final class ScanStatus: ObservableObject {
-    @Published var text = "添加文件夹，开始浏览照片"
+/// Scan progress changes hundreds of times per scan. Observation tracks reads per
+/// property, but the granularity is still the body that read it — so the text
+/// stays on its own object, read by a view of its own, instead of invalidating
+/// every body that happens to touch the model.
+@MainActor @Observable final class ScanStatus {
+    var text = "添加文件夹，开始浏览照片"
 }
 
-@MainActor final class LibraryModel: ObservableObject {
-    @Published var roots: [FolderRoot] = []
-    @Published var assets: [Asset] = []
-    @Published var currentFolder: BrowserFolder?
-    @Published var folderChildren: [String:[BrowserFolder]] = [:]
-    @Published var folders: [BrowserFolder] = []
-    @Published var folderErrors: [String:String] = [:]
+@MainActor @Observable final class LibraryModel {
+    var roots: [FolderRoot] = []
+    var assets: [Asset] = []
+    var currentFolder: BrowserFolder?
+    var folderChildren: [String:[BrowserFolder]] = [:]
+    var folders: [BrowserFolder] = []
+    var folderErrors: [String:String] = [:]
     private let directoryBrowser = DirectoryBrowser()
     var rootFolders: [BrowserFolder] { roots.map { BrowserFolder(rootID:$0.id,path:$0.path) } }
     var visibleFolders: [BrowserFolder] { folders.filter { query.search.isEmpty || $0.name.localizedCaseInsensitiveContains(query.search) } }
@@ -85,44 +88,44 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         query.search = ""; query.minimumRating = 0; query.flag = nil; query.label = nil; query.tag = nil
     }
     var filtersActive: Bool { query.minimumRating != 0 || query.flag != nil || query.label != nil || query.tag != nil }
-    @Published var selection: Set<String> = []
-    @Published var query = PhotoQuery()
-    @Published var total = 0
-    @Published var page = 0
-    @Published var error: String?
-    @Published var scanning = false
-    @Published var operating = false
+    var selection: Set<String> = []
+    var query = PhotoQuery()
+    var total = 0
+    var page = 0
+    var error: String?
+    var scanning = false
+    var operating = false
     /// What the inspector is showing. Empty means it is closed; the count is what
     /// makes it a full-screen viewer or a comparison.
-    @Published var inspecting: [Asset] = []
-    @Published var inspectorFocus: String?
-    private let inspectorWindow = InspectorWindow()
+    var inspecting: [Asset] = []
+    var inspectorFocus: String?
+    @ObservationIgnored private let inspectorWindow = InspectorWindow()
     /// The inspected photos as the index currently has them, so a mark made in the
     /// inspector is on screen before the shutter of the next one.
     var inspected: [Asset] { inspecting.map { shown in assets.first { $0.id == shown.id } ?? shown } }
     /// View state the menu bar also drives, so every action has a keyboard entry point.
-    @Published var navigator: NavigatorMode = .folders
+    var navigator: NavigatorMode = .folders
     /// The sidebar's stacked panels collapse independently of each other.
-    @Published var viewMode: ViewMode = .grid
-    @Published var histogramMode: HistogramMode = .rgb
-    @Published var infoExpanded = true
-    @Published var histogramExpanded = true
-    @Published var thumbnailSize: Double = 150
-    @Published var searchFocusRequest = 0
+    var viewMode: ViewMode = .grid
+    var histogramMode: HistogramMode = .rgb
+    var infoExpanded = true
+    var histogramExpanded = true
+    var thumbnailSize: Double = 150
+    var searchFocusRequest = 0
     let scanStatus = ScanStatus()
     let repository: PhotoRepository
     let thumbnails: ThumbnailService
     let markExport = PhotoMarkExport()
     let classifier = PhotoClassifier()
     /// How many photos in the current scope carry each category.
-    @Published var tagCounts: [TagCount] = []
+    var tagCounts: [TagCount] = []
     let histograms: HistogramService
     let indexer: PhotoIndexer
     let fileOperations: PhotoFileOperations
-    private var access: [String:FolderAccess] = [:]
-    private var scanTask: Task<Void,Never>?
-    private var refreshGeneration = 0
-    private var lastProgressRefresh = Date.distantPast
+    @ObservationIgnored private var access: [String:FolderAccess] = [:]
+    @ObservationIgnored private var scanTask: Task<Void,Never>?
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var lastProgressRefresh = Date.distantPast
     var selected: [Asset] { assets.filter { selection.contains($0.id) } }
     init() throws {
         let base = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("XpixNative",isDirectory:true)

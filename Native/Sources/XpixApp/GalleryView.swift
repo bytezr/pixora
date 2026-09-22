@@ -7,7 +7,7 @@ import PhotoLibrary
 /// switching views keeps the page, the selection and everything already marked.
 /// Subfolders only appear in the grid — folder navigation stays in the sidebar.
 struct GalleryView: View {
-    @ObservedObject var model: LibraryModel
+    @Bindable var model: LibraryModel
     var open: (Asset) -> Void
     var key: (NSEvent) -> Bool
     @State private var image: NSImage?

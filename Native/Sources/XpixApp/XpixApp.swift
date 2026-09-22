@@ -21,7 +21,7 @@ import PhotoLibrary
 }
 
 struct LibraryView: View {
-    @ObservedObject var model: LibraryModel
+    @Bindable var model: LibraryModel
     @State private var pendingRemoval: FolderRoot?
     @FocusState private var searchFocused: Bool
     var body: some View {
@@ -434,7 +434,7 @@ struct LibraryView: View {
 
 /// Scoped to the scan status object so a scan redraws two labels, not the window.
 struct ScanStatusText: View {
-    @ObservedObject var status: ScanStatus
+    var status: ScanStatus
     var body: some View { Text(status.text).lineLimit(1) }
 }
 
@@ -459,7 +459,7 @@ struct LabelSwatch: View {
 
 struct FolderTreeRow: View {
     let folder: BrowserFolder
-    @ObservedObject var model: LibraryModel
+    var model: LibraryModel
     @State private var expanded = false
     var body: some View {
         DisclosureGroup(isExpanded:$expanded) {

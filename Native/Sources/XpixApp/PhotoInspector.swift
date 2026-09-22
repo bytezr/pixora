@@ -8,7 +8,7 @@ import PhotoLibrary
 /// side. Everything else — the keys, the marking bar, the way it opens and
 /// closes — is identical, so there is nothing to learn twice.
 struct InspectorView: View {
-    @ObservedObject var model: LibraryModel
+    var model: LibraryModel
     /// Chrome is hidden until the pointer moves, then hides itself again: a photo
     /// being judged should be the only thing on screen.
     @State private var chromeVisible = true

@@ -4,7 +4,7 @@ import PhotoLibrary
 /// The sidebar's histogram section: the curve for the one selected photo, as
 /// either grey (Rec. 709 luma) or the three RGB channels overlaid.
 struct HistogramPanel: View {
-    @ObservedObject var model: LibraryModel
+    @Bindable var model: LibraryModel
     @State private var histogram: Histogram?
     @State private var failure: String?
     /// A histogram states one photo's exposure. With several selected there is no

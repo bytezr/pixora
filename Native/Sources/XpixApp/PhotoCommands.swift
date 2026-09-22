@@ -4,7 +4,7 @@ import PhotoLibrary
 /// Every action the window offers needs a menu or keyboard entry point, so the
 /// toolbar-only and mouse-only controls are mirrored here.
 struct PhotoCommands: Commands {
-    @ObservedObject var model: LibraryModel
+    @Bindable var model: LibraryModel
     var body: some Commands {
         CommandGroup(after:.textEditing) {
             Button("查找文件名…") { model.navigator = .search; model.searchFocusRequest += 1 }
