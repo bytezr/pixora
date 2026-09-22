@@ -12,7 +12,7 @@ native:
 	./scripts/build-native.sh
 
 native-run: native
-	open artifacts/native-build/Build/Products/Release/Xpix.app
+	open artifacts/native-build/Build/Products/Release/Pixora.app
 
 # Open the Xcode project, never Native/Package.swift: a SwiftPM binary has no
 # bundle and records `sdk 14.0`, so macOS 26+ draws it in the pre-26 compatibility

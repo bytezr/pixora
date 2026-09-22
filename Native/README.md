@@ -1,4 +1,6 @@
-# Xpix Native — macOS 架构原型
+# Pixora — macOS 原生照片管理
+
+（App 名为 **Pixora**；仓库、CLI 与 Swift target 仍叫 xpix / XpixNative。bundle id 保持 `com.xpix.native` 不变，改了会换掉沙盒容器，等于丢掉已建的索引和目录授权。）
 
 界面开发与评审遵循 [macOS 原生设计系统](Design/DESIGN-SYSTEM.md)，其中定义了布局、视觉变量、组件行为、辅助功能及验收要求，并列出 Apple 官方设计依据。
 
@@ -10,7 +12,7 @@
 
 ```sh
 ./scripts/build-native.sh
-open artifacts/native-build/Build/Products/Release/Xpix.app
+open artifacts/native-build/Build/Products/Release/Pixora.app
 ```
 
 应用图标是 Icon Composer 文档 `Native/Resources/AppIcon.icon`，由 macOS 26 自行套用形状、网格留白、投影与明暗/着色变体；Xcode 会同时生成 `AppIcon.icns` 供旧系统回退。**不要**改回 `.appiconset` 位图，也不要在代码里给 `NSApplication.shared.applicationIconImage` 赋值——Icon Composer 的画布画的是图标本体（铺满是对的），老路径不会补那 ~19% 的网格留白，图标会在 Dock 和 ⌘-Tab 里明显偏大。

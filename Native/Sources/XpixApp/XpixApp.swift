@@ -7,7 +7,7 @@ import PhotoLibrary
     private let result: Result<LibraryModel,Error>
     init() { result = Result { try LibraryModel() } }
     var body: some Scene {
-        WindowGroup("Xpix") {
+        WindowGroup("Pixora") {
             switch result {
             case .success(let model): LibraryView(model:model).frame(minWidth:1050,minHeight:650)
             case .failure(let error): ContentUnavailableView("无法打开照片库",systemImage:"exclamationmark.triangle",description:Text(error.localizedDescription))
@@ -211,7 +211,7 @@ struct LibraryView: View {
             }
             statusBar
         }
-        .navigationTitle(model.currentFolder?.name ?? "Xpix")
+        .navigationTitle(model.currentFolder?.name ?? "Pixora")
         .toolbar {
             ToolbarItemGroup(placement:.navigation) {
                 Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }

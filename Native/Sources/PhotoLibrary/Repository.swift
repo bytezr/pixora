@@ -13,7 +13,7 @@ public actor PhotoRepository {
         sqlite3_prepare_v2(db,"PRAGMA user_version",-1,&version,nil)
         let schemaVersion = sqlite3_step(version) == SQLITE_ROW ? sqlite3_column_int(version,0) : -1
         sqlite3_finalize(version)
-        guard (0...2).contains(schemaVersion) else { sqlite3_close(db); throw LibraryError.database("索引版本不受支持，请使用更新版本的 Xpix") }
+        guard (0...2).contains(schemaVersion) else { sqlite3_close(db); throw LibraryError.database("索引版本不受支持，请使用更新版本的 Pixora") }
         let schema = """
         PRAGMA journal_mode=WAL;
         PRAGMA foreign_keys=ON;

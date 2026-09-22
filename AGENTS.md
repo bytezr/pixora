@@ -17,8 +17,8 @@ Use Swift 5.9+ and the macOS SDK. The CLI targets macOS 12+; the native app requ
 - `make integration`: build the release CLI and run Python-generated image integration checks.
 - `swift test --package-path Native` (or `make native-test`): run native photo-library tests.
 - `make native-run`: build and launch the app. `make native-xcode`: regenerate and open the Xcode project — the only sanctioned way to run the app from Xcode. Never run the app by opening `Native/Package.swift`: that package holds only the `PhotoLibrary` library and its tests, and a SwiftPM binary is bundle-less and records `sdk 14.0`, so macOS 26+ renders it in the pre-26 compatibility appearance rather than the shipping UI.
-- `./scripts/build-native.sh`: build `artifacts/native-build/Build/Products/Release/Xpix.app`; regenerates the Xcode project when XcodeGen is available.
-- `open artifacts/native-build/Build/Products/Release/Xpix.app`: launch the app.
+- `./scripts/build-native.sh`: build `artifacts/native-build/Build/Products/Release/Pixora.app`; regenerates the Xcode project when XcodeGen is available.
+- `open artifacts/native-build/Build/Products/Release/Pixora.app`: launch the app.
 
 ## Coding Style & Naming Conventions
 
