@@ -1,4 +1,4 @@
-> **原生 macOS App 原型**：新增 `Native/`，详见 [运行与能力边界](Native/README.md) 和 [产品路线](docs/NATIVE-ROADMAP.md)。iOS 延后。以下内容继续描述独立 CLI。
+> **原生 macOS App 原型**：新增 `Native/`，详见 [运行与能力边界](Native/README.md) 和 [产品路线](docs/ROADMAP.md)。iOS 延后。以下内容继续描述独立 CLI。
 
 # xpix — Swift 原生版
 
