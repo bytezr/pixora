@@ -97,6 +97,23 @@ Pixora 是**挑片器**，Bridge 是**跨目录的资产中枢**。差距的大�
 - 导出抽屉**实时预览全部预设**；水印覆盖在大图上，可自由拖动定位（松手归位到最近的命名锚点 + 偏移量），带可选的胶囊底板。
 - CLI 侧同步扩展：`[watermark]` 新增 `offset_x` / `offset_y` / `plate` / `plate_color` / `plate_opacity` / `plate_padding` / `plate_radius`，并修正了文字水印在贴边位置会溢出画面的定位错误。
 
+### 4.4 扩充胶片预设
+
+现在只有 5 个（`NN` / `NEG` / `NCG` / `VV` / `VV2`），都来自富士机内配方体系（参数表见 `docs/PROJECT-STATUS.md` §6）。想扩到 10 个上下，但有三件事必须先做，否则扩了也白扩：
+
+- **`sharpness < 0` 目前被静默丢弃**（`Sources/XpixCore/FilmSimulation.swift:76` 是 `if sharpness > 0`）。柔化只有 `clarity` 负值这一条路生效。旧 Go 版的 `<0` 走高斯模糊（§6 第 7 条），Core Image 侧要补一条对应分支，或者明确规定这个字段只取非负值、柔化统一交给 clarity。不定这个，任何带"柔"意图的新预设都是在调一个不生效的旋钮。
+- **黑白预设需要通道混合。** 靠 `saturation: 0` 得到的是 Rec.709 加权灰，所有黑白预设只会在反差和颗粒上有区别。胶片的黑白性格来自光谱响应，要在饱和度归零前插一个 `colorMatrix` 做通道加权，否则 Tri-X 和 HP5 这类名字名不副实。
+- **预设条是串行渲染的**（`Native/Sources/XpixApp/PhotoExport.swift:743`），每个预设一次 420px 预览。数量翻倍即等待翻倍，扩到两位数之前要改成并发或懒加载。
+
+扩充时的约束：
+
+- **旧 key 不能消失。** 用户容器里的 `export.toml` 存着 `preset = "..."`，`FilmSimulation.named` 找不到就抛错、导出面板的选中项丢失。同时这 5 个 key 被硬编码在 `Tests/XpixCoreTests/CoreTests.swift:216`、`scripts/integration.py:47,51`、`FilmSimulation.swift:37` 的错误信息、`README.md:54`、`Native/README.md:164` 和 `ExportSettings.swift:69` 写进用户文件的注释里——改动要一起过一遍。
+- **按底座去重，不按胶片品牌铺开。** 一个富士底座（Classic Chrome / Eterna / Reala Ace / Velvia…）挑一个代表配方即可；按品牌列会撞车：Reala Ace 与现有 `NEG` 重复，Velvia 与 `VV`/`VV2` 重复，Classic Negative 与 Superia 本就同源。
+- **数值必须重标定，不能照抄机内参数。** `docs/HANDOFF-SWIFT.md:205` 已写明这点：机内配方是 8-bit JPEG 管线上的数，换到 Core Image 的线性 float + RAW 输入会完全不同。现有 5 个的映射本身就不是公式（`VV2` 机内高光 -2 → CI 0.65，`NEG` 机内 -1.0 → CI 0.78，非单调），是手调的。每个新预设都要对着真实照片看过再定稿。
+- **名字避开商标。** 现有 5 个用的是富士机内名称；直接叫 Kodak Portra / Kodachrome / CineStill / Ilford 是另一回事，考虑改成描述性名字。
+
+来源：[Fuji X Weekly](https://fujixweekly.com/fujifilm-x-trans-v-recipes/)（现有预设的出处，按 X-Trans 分代）、[每个底座的最佳配方](https://fujixweekly.com/2026/04/16/the-best-fujifilm-recipe-for-each-film-simulation/)、[film.recipes](https://film.recipes/)、[Shuttergroove](https://www.shuttergroove.com/fujifilm-recipes/)。
+
 ## 5. 实现顺序
 
 | 顺序 | 功能 | 状态 |
@@ -109,6 +126,7 @@ Pixora 是**挑片器**，Bridge 是**跨目录的资产中枢**。差距的大�
 | 6 | 曝光检测与筛选（4.1） | 待做 |
 | 7 | 手工关键词 UI（4.2） | 待做 |
 | 8 | 真实规模性能测量（§7 TODO） | 待做，缺素材 |
+| 9 | 扩充胶片预设（4.4） | 待做，先修 `sharpness < 0` |
 
 排序方向切换、Favorites 这类边角随手可加，不占路线图位置。
 
