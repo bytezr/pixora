@@ -1,9 +1,10 @@
 import CoreGraphics
 
-/// Where a watermark sits: one of the seven positions the CLI accepts. Dragging
-/// the mark across the photo picks the nearest of them rather than a free point,
-/// because the exporter has no way to express a free point — a preview that let
-/// one be placed would be showing something the export cannot produce.
+/// The anchor a watermark is measured from: one of the seven positions the CLI
+/// accepts. A drag is free — it accumulates `offset_x` / `offset_y`, which the
+/// exporter does express — and on release the nearest of these names takes over
+/// as the anchor, with the remainder left in the offset. So the name stays
+/// meaningful and the offset stays small, without rounding the aim away.
 public enum WatermarkPlacement {
     /// Reading order, which is also the order they are drawn in the 3×3 picker.
     public static let all = ["top-left","top-center","top-right",
