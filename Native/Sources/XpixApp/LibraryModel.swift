@@ -120,6 +120,19 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     let classifier = PhotoClassifier()
     @ObservationIgnored let exportService = PhotoExportService()
     var exporting = false
+    /// The drawer's own state lives here rather than in the drawer, because the
+    /// window toolbar carries the drawer's two actions — 返回 and 导出 — and a
+    /// toolbar item has no way to reach a view's `@State`. It also survives the
+    /// drawer closing, so a chosen output folder is still chosen next time.
+    var exportSettings = ExportSettings()
+    var exportOutput = Configuration()
+    var exportDestination: URL?
+    var exportStatus = ""
+    var exportBusy = false
+    var canExport: Bool { !exportBusy && exportDestination != nil && !selected.isEmpty }
+    /// Watermarks worth keeping, by name. Loaded when the drawer opens rather than
+    /// at launch: nothing outside exporting asks about them.
+    var watermarkTemplates: [WatermarkTemplate] = []
     /// How many photos in the current scope carry each category.
     var tagCounts: [TagCount] = []
     let histograms: HistogramService
@@ -429,8 +442,106 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         let text = (try? String(contentsOf:url,encoding:.utf8)) ?? ExportSettings.template
         return (ExportSettings.parse(text),(try? Configuration.parse(text)) ?? Configuration())
     }
+    func beginExport() {
+        guard !selection.isEmpty && !scanning && !operating else { return }
+        // Last run's "已导出 N 张" is not this run's news.
+        exportStatus = ""
+        withAnimation(.smooth(duration:0.25)) { exporting = true }
+    }
+    /// Leaving is refused mid-export: the drawer is where the progress is shown.
+    func closeExport() {
+        guard !exportBusy else { return }
+        withAnimation(.smooth(duration:0.25)) { exporting = false }
+    }
+    func chooseExportDestination() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.message = "选择导出目录"
+        guard panel.runModal() == .OK else { return }
+        exportDestination = panel.url
+    }
+    /// Writes the selection out with the settings the drawer is showing.
+    func runExport() {
+        guard let destination = exportDestination, !exportBusy else { return }
+        let targets = selected
+        guard !targets.isEmpty else { return }
+        exportBusy = true; exportStatus = "正在导出…"
+        Task {
+            // The panel's grant is what lets a sandboxed app write here at all.
+            let scoped = destination.startAccessingSecurityScopedResource()
+            defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+            // The outer Task already holds the model for its own duration, so the
+            // progress callback holds it too rather than pretending otherwise.
+            let report = await exportService.export(targets,settings:exportSettings,configuration:exportOutput,
+                                                    to:destination) { done,total in
+                await MainActor.run { self.exportStatus = "正在导出：\(done)/\(total)" }
+            }
+            exportBusy = false
+            exportStatus = "已导出 \(report.written) 张"
+            if report.failures.isEmpty { withAnimation(.smooth(duration:0.25)) { exporting = false } }
+            else { error = "部分照片未导出：\n" + report.failures.prefix(5).joined(separator:"\n") }
+        }
+    }
+    /// The settings are edited in the drawer now, so the app has to write the file
+    /// it reads — and write it in a form the CLI still parses. The `[export]`
+    /// section is the app's, the other two are `Configuration`'s own
+    /// serialisation, so neither program has to understand the other's keys.
+    var exportDocument: String { exportSettings.document(configuration:exportOutput.toml) }
+    func saveExportConfiguration() {
+        let url = exportConfigurationURL
+        try? FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try? exportDocument.write(to:url,atomically:true,encoding:.utf8)
+    }
+    private var watermarkTemplatesURL: URL {
+        exportConfigurationURL.deletingLastPathComponent().appendingPathComponent("watermarks.json")
+    }
+    func loadWatermarkTemplates() {
+        watermarkTemplates = WatermarkTemplateStore.load(watermarkTemplatesURL)
+    }
+    /// The watermark as it stands, under a name.
+    func watermarkTemplate(named name: String) -> WatermarkTemplate {
+        let mark = exportOutput.watermark
+        return WatermarkTemplate(
+            name:name,text:exportSettings.watermark,fontName:mark.fontName,fontSize:mark.fontSize,
+            color:mark.color,opacity:mark.opacity,position:mark.position,margin:mark.margin,
+            offsetX:mark.offsetX,offsetY:mark.offsetY,plate:mark.plate,plateColor:mark.plateColor,
+            plateOpacity:mark.plateOpacity,platePadding:mark.platePadding,plateRadius:mark.plateRadius)
+    }
+    func storeWatermarkTemplate(named name: String) {
+        let trimmed = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        watermarkTemplates = WatermarkTemplateStore.adding(watermarkTemplate(named:trimmed),
+                                                           to:watermarkTemplates)
+        persistWatermarkTemplates()
+    }
+    func deleteWatermarkTemplate(_ template: WatermarkTemplate) {
+        watermarkTemplates.removeAll { $0.name == template.name }
+        persistWatermarkTemplates()
+    }
+    /// Applying is one edit, not fifteen: the settings and the styling change
+    /// together, so the preview and the saved file never show half a template.
+    func apply(_ template: WatermarkTemplate) {
+        exportSettings.watermarkEnabled = true
+        exportSettings.watermark = template.text
+        exportOutput.watermark.fontName = template.fontName
+        exportOutput.watermark.fontSize = template.fontSize
+        exportOutput.watermark.color = template.color
+        exportOutput.watermark.opacity = template.opacity
+        exportOutput.watermark.position = template.position
+        exportOutput.watermark.margin = template.margin
+        exportOutput.watermark.offsetX = template.offsetX
+        exportOutput.watermark.offsetY = template.offsetY
+        exportOutput.watermark.plate = template.plate
+        exportOutput.watermark.plateColor = template.plateColor
+        exportOutput.watermark.plateOpacity = template.plateOpacity
+        exportOutput.watermark.platePadding = template.platePadding
+        exportOutput.watermark.plateRadius = template.plateRadius
+    }
+    private func persistWatermarkTemplates() {
+        do { try WatermarkTemplateStore.save(watermarkTemplates,to:watermarkTemplatesURL) }
+        catch { self.error = "水印模版未能保存：\(error.localizedDescription)" }
+    }
     func revealExportConfiguration() {
-        _ = exportConfiguration()
+        saveExportConfiguration()
         NSWorkspace.shared.activateFileViewerSelecting([exportConfigurationURL])
     }
     func trashSelected() {

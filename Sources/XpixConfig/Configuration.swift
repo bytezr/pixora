@@ -9,11 +9,33 @@ public struct Configuration: Decodable {
     public var color = "#FFFFFF"
     public var margin = 160
     public var fontName = "Helvetica"
+    /// A nudge away from the named position, as a fraction of the frame, in view
+    /// orientation: x to the right, y downwards. It exists because a position
+    /// picked by dragging the mark on a photo is not one of seven names, and
+    /// rounding it to one of them would throw the aim away.
+    public var offsetX: Double = 0
+    public var offsetY: Double = 0
+    /// The plate behind the text: a rounded, translucent slab that keeps a
+    /// watermark legible over a busy photo, which naked text is not.
+    public var plate = false
+    public var plateColor = "#000000"
+    public var plateOpacity = 0.35
+    /// Both are relative so the plate scales with the photo: padding to the font
+    /// size, corner radius to the plate's own short side — 1 makes a pill.
+    public var platePadding = 0.6
+    public var plateRadius = 1.0
     public init() {}
     enum CodingKeys: String, CodingKey {
       case fontSize = "font_size"
       case position, opacity, color, margin
       case fontName = "font_name"
+      case offsetX = "offset_x"
+      case offsetY = "offset_y"
+      case plate
+      case plateColor = "plate_color"
+      case plateOpacity = "plate_opacity"
+      case platePadding = "plate_padding"
+      case plateRadius = "plate_radius"
     }
     public init(from decoder: Decoder) throws {
       self.init()
@@ -24,6 +46,13 @@ public struct Configuration: Decodable {
       color = try c.decodeIfPresent(String.self, forKey: .color) ?? color
       margin = try c.decodeIfPresent(Int.self, forKey: .margin) ?? margin
       fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? fontName
+      offsetX = try c.decodeIfPresent(Double.self, forKey: .offsetX) ?? offsetX
+      offsetY = try c.decodeIfPresent(Double.self, forKey: .offsetY) ?? offsetY
+      plate = try c.decodeIfPresent(Bool.self, forKey: .plate) ?? plate
+      plateColor = try c.decodeIfPresent(String.self, forKey: .plateColor) ?? plateColor
+      plateOpacity = try c.decodeIfPresent(Double.self, forKey: .plateOpacity) ?? plateOpacity
+      platePadding = try c.decodeIfPresent(Double.self, forKey: .platePadding) ?? platePadding
+      plateRadius = try c.decodeIfPresent(Double.self, forKey: .plateRadius) ?? plateRadius
     }
   }
   public struct Output: Decodable {
@@ -68,7 +97,13 @@ public struct Configuration: Decodable {
       watermark.fontSize.isFinite, watermark.fontSize > 0, watermark.fontSize <= 1,
       watermark.opacity.isFinite, (0...1).contains(watermark.opacity), watermark.margin >= 0,
       Self.positions.contains(watermark.position),
-      watermark.color.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil
+      watermark.color.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil,
+      watermark.offsetX.isFinite, (-1...1).contains(watermark.offsetX),
+      watermark.offsetY.isFinite, (-1...1).contains(watermark.offsetY),
+      watermark.plateOpacity.isFinite, (0...1).contains(watermark.plateOpacity),
+      watermark.platePadding.isFinite, (0...4).contains(watermark.platePadding),
+      watermark.plateRadius.isFinite, (0...1).contains(watermark.plateRadius),
+      watermark.plateColor.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil
     else {
       throw ConfigError.invalid
     }
@@ -89,6 +124,13 @@ public struct Configuration: Decodable {
       color = \(quoted(watermark.color))
       margin = \(watermark.margin)
       font_name = \(quoted(watermark.fontName))
+      offset_x = \(watermark.offsetX)
+      offset_y = \(watermark.offsetY)
+      plate = \(watermark.plate)
+      plate_color = \(quoted(watermark.plateColor))
+      plate_opacity = \(watermark.plateOpacity)
+      plate_padding = \(watermark.platePadding)
+      plate_radius = \(watermark.plateRadius)
 
       [output]
       quality = \(output.quality)

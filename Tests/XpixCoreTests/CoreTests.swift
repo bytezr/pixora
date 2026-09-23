@@ -70,6 +70,82 @@ final class CoreTests: XCTestCase {
       XCTAssertEqual(Watermark.anchor(in: bounds, position: name, margin: 10), point)
     }
   }
+  /// The anchor is a point; the mark has a size, and an edge position has to put
+  /// the whole of it inside the margin. Regression: the text path centred the mark
+  /// on the anchor, so a wide `bottom-right` watermark ran off the right edge.
+  func testWatermarkOriginKeepsTheMarkInsideTheMargin() {
+    let bounds = CGRect(x: 0, y: 0, width: 100, height: 80)
+    let mark = CGSize(width: 30, height: 10)
+    func origin(_ position: String) -> CGPoint {
+      Watermark.origin(markSize: mark, in: bounds, position: position, margin: 10)
+    }
+    XCTAssertEqual(origin("bottom-right"), CGPoint(x: 60, y: 10))
+    XCTAssertEqual(origin("bottom-left"), CGPoint(x: 10, y: 10))
+    XCTAssertEqual(origin("top-right"), CGPoint(x: 60, y: 60))
+    XCTAssertEqual(origin("top-left"), CGPoint(x: 10, y: 60))
+    // A centred axis stays centred, margin or no margin.
+    XCTAssertEqual(origin("top-center"), CGPoint(x: 35, y: 60))
+    XCTAssertEqual(origin("center"), CGPoint(x: 35, y: 35))
+    // Every position keeps the mark within the frame.
+    for position in Configuration.positions {
+      let o = origin(position)
+      XCTAssertTrue(bounds.contains(CGRect(origin: o, size: mark)), position)
+    }
+  }
+  /// A free offset is how a drag on the preview reaches a place none of the seven
+  /// names describes. It is a fraction of the frame, measured the way a drag is —
+  /// y downwards — and it may not carry the mark off the photo.
+  func testWatermarkOffsetsNudgeTheMarkAndAreClamped() {
+    let bounds = CGRect(x: 0, y: 0, width: 100, height: 80)
+    let mark = CGSize(width: 30, height: 10)
+    func placed(_ position: String, _ x: Double, _ y: Double) -> CGPoint {
+      Watermark.placement(
+        markSize: mark, in: bounds, position: position, margin: 10,
+        offset: CGPoint(x: x, y: y))
+    }
+    // No offset is the anchored placement.
+    XCTAssertEqual(placed("bottom-right", 0, 0), CGPoint(x: 60, y: 10))
+    // Positive y is downwards on screen, which is downwards in the photo too.
+    XCTAssertEqual(placed("top-left", 0.1, 0.25), CGPoint(x: 20, y: 40))
+    XCTAssertEqual(placed("center", -0.05, 0), CGPoint(x: 30, y: 35))
+    // A drag that would push the mark off the edge stops at the edge.
+    XCTAssertEqual(placed("bottom-right", 1, 1), CGPoint(x: 70, y: 0))
+    XCTAssertEqual(placed("top-left", -1, -1), CGPoint(x: 0, y: 70))
+    for x in stride(from: -1.0, through: 1.0, by: 0.2) {
+      for y in stride(from: -1.0, through: 1.0, by: 0.2) {
+        XCTAssertTrue(
+          bounds.contains(CGRect(origin: placed("center", x, y), size: mark)), "\(x),\(y)")
+      }
+    }
+  }
+  /// The plate is what makes a watermark readable over a busy photo: it has to
+  /// actually paint behind the text, and it has to grow the mark it sits under.
+  func testWatermarkPlatePaintsBehindTheTextAndEnlargesTheMark() throws {
+    let input = solid(0, 0, 0, width: 400, height: 200)
+    var config = Configuration.Watermark()
+    config.fontSize = 0.05
+    config.margin = 10
+    config.plate = true
+    config.plateColor = "#FF0000"
+    config.plateOpacity = 1
+    config.platePadding = 0.8
+    let marked = try Watermark(
+      text: "Pixora", position: "top-left", opacity: 1, configuration: config
+    ).apply(to: input)
+    // A point in the padding below the text: the plate reaches it, bare text
+    // never does. CoreImage counts y upwards, so this is below the line, and far
+    // enough from the ends to miss the pill's rounded caps.
+    let inside = pixel(marked, x: 60, y: 140)
+    XCTAssertGreaterThan(inside[0], 0.5)
+    XCTAssertLessThan(inside[1], 0.2)
+    var bare = config
+    bare.plate = false
+    let plain = try Watermark(
+      text: "Pixora", position: "top-left", opacity: 1, configuration: bare
+    ).apply(to: input)
+    XCTAssertEqual(plain.extent, input.extent)
+    XCTAssertEqual(pixel(plain, x: 60, y: 140)[0], 0, accuracy: 0.01)
+  }
   func testCoreTextAndZeroOpacity() throws {
     let input = solid(0, 0, 0, width: 400, height: 200)
     var config = Configuration.Watermark()

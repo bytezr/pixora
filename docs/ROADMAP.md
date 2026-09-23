@@ -93,8 +93,9 @@ Pixora 是**挑片器**，Bridge 是**跨目录的资产中枢**。差距的大�
 
 - App 直接链接根包的 `XpixCore` 产品，不复制实现；预设是内置的（`FilmSimulation.presets`），不依赖沙盒外的 `.cube` 文件。
 - 水印是文字 + EXIF 模板变量，也不需要外部文件。
-- 参数暂由**配置文件**管理（App 容器内的 `export.toml`，格式与 CLI 的 TOML 一致），UI 待定。
-- 导出弹窗**实时预览全部预设**与水印效果。
+- 参数在导出界面里编辑：水印（开关 / 文字 / 字体 / 字号 / 颜色 / 不透明度 / 底板 / 位置）、文件名模板、输出格式与质量；改动写回 App 容器内的 `export.toml`，格式与 CLI 的 TOML 一致，两边仍读同一个文件。
+- 导出抽屉**实时预览全部预设**；水印覆盖在大图上，可自由拖动定位（松手归位到最近的命名锚点 + 偏移量），带可选的胶囊底板。
+- CLI 侧同步扩展：`[watermark]` 新增 `offset_x` / `offset_y` / `plate` / `plate_color` / `plate_opacity` / `plate_padding` / `plate_radius`，并修正了文字水印在贴边位置会溢出画面的定位错误。
 
 ## 5. 实现顺序
 

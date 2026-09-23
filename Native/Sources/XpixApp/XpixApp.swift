@@ -290,19 +290,37 @@ struct LibraryView: View {
             }
         }
         .navigationTitle(model.currentFolder?.name ?? "Pixora")
+        // The toolbar belongs to the window, not to the column, so it cannot
+        // travel with the drawer — what it can do is change what its buttons
+        // mean. The slots stay put and their contents swap, which is the only
+        // shape NSToolbar animates: an item that is added or removed makes the
+        // whole row reshuffle, while a symbol replacing another inside a
+        // standing item is a morph in place.
         .toolbar {
-            ToolbarItemGroup(placement:.navigation) {
-                Button { model.scan() } label: { Label("重新扫描",systemImage:"arrow.clockwise") }
-                    .disabled(model.scanning || model.operating || model.roots.isEmpty).help("重新扫描")
+            ToolbarItem(placement:.navigation) {
+                Button { model.exporting ? model.closeExport() : model.scan() } label: {
+                    Label(model.exporting ? "返回" : "重新扫描",
+                          systemImage:model.exporting ? "chevron.left" : "arrow.clockwise")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .disabled(model.exporting ? model.exportBusy : (model.scanning || model.operating || model.roots.isEmpty))
+                .help(model.exporting ? "返回照片浏览 Esc" : "重新扫描")
+                .accessibilityLabel(model.exporting ? "返回" : "重新扫描")
             }
-            ToolbarItem(placement:.primaryAction) { viewModePicker }
+            // Empty while exporting rather than absent: an item that leaves takes
+            // the items beside it along for the ride.
+            ToolbarItem(placement:.primaryAction) { if !model.exporting { viewModePicker } }
             if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
             ToolbarItemGroup(placement:.primaryAction) {
-                Button { withAnimation(.smooth(duration:0.25)) { model.exporting = true } } label: {
-                    Label("导出",systemImage:"square.and.arrow.up")
+                // One button, two halves of the same verb: open the drawer, then
+                // run what the drawer is showing.
+                Button { model.exporting ? model.runExport() : model.beginExport() } label: {
+                    Label(model.exporting ? "开始导出" : "导出",systemImage:"square.and.arrow.up")
                 }
-                    .disabled(model.selection.isEmpty || model.scanning || model.operating)
-                    .help("导出所选照片：胶片预设、水印与文件名模板")
+                .disabled(model.exporting ? !model.canExport
+                                          : (model.selection.isEmpty || model.scanning || model.operating))
+                .help(model.exporting ? "按当前设置导出所选照片" : "导出所选照片：胶片预设、水印与文件名模板")
+                .accessibilityLabel(model.exporting ? "开始导出" : "导出")
             }
         }
     }

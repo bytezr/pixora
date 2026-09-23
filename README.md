@@ -61,7 +61,9 @@ RAW 专用参数：`--ev`（-10…10）、`--tint`（-150…150）、`--luminanc
 
 裁剪坐标从**左上角**计算，越界部分取交集，空区域报错。保持比例且宽高均给定时 fit，不放大小图；只给一边则按比例缩放。关闭保持比例且宽高均给定时拉伸。
 
-水印位置：top-left / top-center / top-right / bottom-left / bottom-center / bottom-right / center。文字保留旧版中心锚点，所以靠边长文字可能被裁切；可调整 margin。图片水印最大宽度为原图的 1/5，边距保留 20px。`--opacity 0` 现在表示真正透明，不再误用配置值。
+水印位置：top-left / top-center / top-right / bottom-left / bottom-center / bottom-right / center。贴边位置**整块缩进 margin 之内**，居中的轴仍居中，文字与图片水印用同一套定位——早先文字水印以中心对齐锚点，靠边的长文字会溢出画面，图片水印则固定用 20px 边距，两者对同一个设置有两种解释，现已统一为配置里的 `margin`。图片水印最大宽度仍为原图的 1/5。`--opacity 0` 表示真正透明，不再误用配置值。
+
+`offset_x` / `offset_y` 是在命名位置基础上的偏移，单位是画面宽高的比例，**向右、向下为正**（Pixora 的导出界面就是靠拖动水印写这两个值的）；超出画面会被夹回边界。`plate` 打开时在文字后面画一块圆角底板：`plate_padding` 相对字号，`plate_radius` 相对底板短边（1 即胶囊）。
 
 ## 配置
 
@@ -75,6 +77,13 @@ opacity = 0.7
 color = "#FFFFFF"
 margin = 160
 font_name = "Helvetica"
+offset_x = 0.0
+offset_y = 0.0
+plate = false
+plate_color = "#000000"
+plate_opacity = 0.35
+plate_padding = 0.6
+plate_radius = 1.0
 
 [output]
 quality = 95

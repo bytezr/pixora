@@ -228,6 +228,109 @@ final class LibraryTests: XCTestCase {
         // A file with no [export] section at all still yields usable defaults.
         XCTAssertEqual(ExportSettings.parse("[output]\nformat = \"png\""),ExportSettings())
     }
+    /// The app edits these settings now, so the file it writes has to read back as
+    /// the same settings — and has to keep the CLI's sections intact, because one
+    /// file serves both programs.
+    func testExportSettingsSurviveBeingWrittenAndReadBack() throws {
+        var settings = ExportSettings()
+        settings.preset = "VV"
+        settings.watermark = "{{.Model}} · {{.FocalLength}}"
+        settings.watermarkEnabled = false
+        settings.filename = "{{.index}}-{{.name}}"
+        let cli = """
+        [watermark]
+        position = "top-left"
+        margin = 40
+
+        [output]
+        format = "png"
+        quality = 88
+        """
+        let document = settings.document(configuration:cli)
+        XCTAssertEqual(ExportSettings.parse(document),settings)
+        // The CLI's own keys are passed through untouched.
+        XCTAssertTrue(document.contains("position = \"top-left\""))
+        XCTAssertTrue(document.contains("quality = 88"))
+        // The switch is not the text: turning the watermark off keeps what was typed.
+        XCTAssertEqual(ExportSettings.parse(document).watermark,settings.watermark)
+        XCTAssertFalse(ExportSettings.parse(document).marksPhotos)
+        // And an empty text means no watermark however the switch stands.
+        var blank = ExportSettings(); blank.watermarkEnabled = true
+        XCTAssertFalse(blank.marksPhotos)
+        // The starting file the app writes is itself readable, watermark included.
+        let fresh = ExportSettings.parse(ExportSettings.template)
+        XCTAssertTrue(fresh.marksPhotos)
+        XCTAssertEqual(fresh.watermark,"{{.Model}}")
+    }
+    /// A watermark holding a date format holds quotes, and quotes have to survive
+    /// the file. Regression: the writer escaped them correctly and the reader
+    /// handed the backslashes back, so the template engine refused the line and
+    /// the photo was stamped with its own source.
+    func testTemplatesWithQuotesAndSlashesSurviveTheFile() {
+        var settings = ExportSettings()
+        settings.watermark = "Perry | Photography © {{formatDateTime .DateTimeRaw \"2006\"}} · {{.Model}}"
+        settings.filename = "{{.name}}/{{.preset}}"
+        settings.preset = "NN"
+        let document = settings.document(configuration:"[output]\nquality = 92")
+        XCTAssertEqual(ExportSettings.parse(document),settings)
+        // Escaped in the file, not raw: the CLI reads the same line.
+        XCTAssertTrue(document.contains("\\\"2006\\\""))
+        // A slash is written as itself — JSON would have escaped it, and `\\/` is
+        // not a TOML escape, so the CLI's parser would have rejected the file.
+        XCTAssertTrue(document.contains("{{.name}}/{{.preset}}"))
+        // Backslashes and the escapes TOML does define come back as they went in.
+        var odd = ExportSettings()
+        odd.watermark = "a\\b\tc\"d"
+        XCTAssertEqual(ExportSettings.parse(odd.document(configuration:"")).watermark,odd.watermark)
+    }
+    func testWatermarkTemplatesAreStoredByNameAndSurviveTheFile() throws {
+        let folder = try sandbox()
+        let url = folder.appendingPathComponent("watermarks.json")
+        // Nothing stored yet is not an error; it is an empty list.
+        XCTAssertEqual(WatermarkTemplateStore.load(url),[])
+        var mine = WatermarkTemplate.sample
+        mine.name = "我的署名"
+        mine.text = "Perry | Photography © {{formatDateTime .DateTimeRaw \"2006\"}}"
+        let stored = WatermarkTemplateStore.adding(mine,to:WatermarkTemplate.builtIn)
+        XCTAssertEqual(stored.count,2)
+        try WatermarkTemplateStore.save(stored,to:url)
+        XCTAssertEqual(WatermarkTemplateStore.load(url),stored)
+        // Storing under a name that exists replaces it, in place.
+        var edited = mine
+        edited.plate = false
+        let replaced = WatermarkTemplateStore.adding(edited,to:stored)
+        XCTAssertEqual(replaced.count,2)
+        XCTAssertEqual(replaced.last,edited)
+        XCTAssertEqual(replaced.first,WatermarkTemplate.sample)
+        // A file written by something else does not take the app down with it.
+        try "not json".write(to:url,atomically:true,encoding:.utf8)
+        XCTAssertEqual(WatermarkTemplateStore.load(url),[])
+    }
+    /// Dragging the watermark snaps to the nearest of the seven positions the CLI
+    /// accepts, in view coordinates: y grows downwards, so the top band is small y.
+    func testDraggingTheWatermarkSnapsToAPositionTheExporterAccepts() {
+        let frame = CGSize(width:300,height:300)
+        func at(_ x: CGFloat,_ y: CGFloat) -> String { WatermarkPlacement.nearest(to:CGPoint(x:x,y:y),in:frame) }
+        XCTAssertEqual(at(10,10),"top-left")
+        XCTAssertEqual(at(150,10),"top-center")
+        XCTAssertEqual(at(290,10),"top-right")
+        XCTAssertEqual(at(10,290),"bottom-left")
+        XCTAssertEqual(at(290,290),"bottom-right")
+        XCTAssertEqual(at(150,290),"bottom-center")
+        // The middle band is one position wide: there is no middle-left.
+        XCTAssertEqual(at(10,150),"center")
+        XCTAssertEqual(at(290,150),"center")
+        // A drag that leaves the photo still lands somewhere valid.
+        XCTAssertEqual(at(-500,-500),"top-left")
+        XCTAssertEqual(at(900,900),"bottom-right")
+        XCTAssertEqual(WatermarkPlacement.nearest(to:.zero,in:.zero),"center")
+        // Everything it can return is something the CLI will accept.
+        for x in stride(from:CGFloat(0),through:300,by:25) {
+            for y in stride(from:CGFloat(0),through:300,by:25) {
+                XCTAssertTrue(WatermarkPlacement.all.contains(at(x,y)),"\(x),\(y)")
+            }
+        }
+    }
     func testShiftClickSelectsRunsAndKeepsWhatWasPickedOut() throws {
         // A run forwards, and the same run backwards.
         XCTAssertEqual(GridSelection.extending([3],from:3,to:5),[3,4,5])
