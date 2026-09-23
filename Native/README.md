@@ -20,7 +20,28 @@ open artifacts/native-build/Build/Products/Release/Pixora.app
 在 Xcode 里请打开 `Native/XpixNative.xcodeproj`（`make native-xcode` 会先用 XcodeGen 再生成再打开），选择 `XpixNative` scheme。
 
 **不要在 Xcode 里打开 `Native/Package.swift` 运行 App。** 那个包只提供 `PhotoLibrary` 库与测试，已不再包含 App 的可执行 target；SwiftPM 产物是裸二进制，没有 bundle、Info.plist、沙盒与图标，`LC_BUILD_VERSION` 里记录的是 `sdk 14.0`，macOS 26+ 因此只给它 26 之前的兼容外观——系统控件（TabView 标签条、分段 Picker、工具栏、侧栏）全是旧样式，而代码里 `#available(macOS 26.0, *)` 是运行时判断仍会走玻璃分支，于是呈现出新旧混搭，和真正发布的 UI 不一致。用 `vtool -show-build <binary>` 可以核对：Xcode 工程产物是 `sdk 27.0`。
-本地构建使用 ad-hoc 签名、App Sandbox、用户选择文件读写权限与 app-scope bookmarks；对外发布需要开发者签名与公证。Xcode 工程已提交到工作目录；安装了 XcodeGen 时构建脚本会从 `project.yml` 再生成。不要将旧 CLI 的 `swift run xpix` 与本 App 混淆。
+本地构建使用 ad-hoc 签名、App Sandbox、用户选择文件读写权限与 app-scope bookmarks；对外发布需要开发者签名与公证。
+
+## 打包 DMG
+
+```sh
+make dmg          # 或 ./scripts/package-dmg.sh
+```
+
+产物 `artifacts/Pixora-<版本>.dmg`，内含 `Pixora.app` 与 `/Applications` 软链接，版本号取自 `project.yml` 的 `MARKETING_VERSION`。
+
+默认 ad-hoc 签名：别人下载后 Gatekeeper 会拦（"已损坏，无法打开"），只能让对方 `xattr -dr com.apple.quarantine /Applications/Pixora.app` 或右键"打开"。真正对外发布要 Apple Developer Program 的 Developer ID：
+
+```sh
+xcrun notarytool store-credentials xpix-notary \
+  --apple-id you@example.com --team-id TEAMID --password <app-specific-password>
+
+XPIX_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
+XPIX_NOTARY_PROFILE=xpix-notary make dmg
+```
+
+脚本会用 hardened runtime + `Xpix.entitlements` 重签 App、签名 DMG、提交公证并 staple 票据。`XPIX_SKIP_BUILD=1` 可复用已有的 Release 产物。
+Xcode 工程已提交到工作目录；安装了 XcodeGen 时构建脚本会从 `project.yml` 再生成。不要将旧 CLI 的 `swift run xpix` 与本 App 混淆。
 
 ## 已实现
 

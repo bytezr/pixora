@@ -1,4 +1,4 @@
-.PHONY: build test integration clean native native-run native-xcode native-test
+.PHONY: build test integration clean native native-run native-xcode native-test dmg
 build:
 	swift build -c release
 
@@ -23,6 +23,11 @@ native-xcode:
 
 native-test:
 	swift test --package-path Native
+
+# 打包 artifacts/Pixora-<version>.dmg。设置 XPIX_SIGN_IDENTITY /
+# XPIX_NOTARY_PROFILE 走 Developer ID 签名与公证，否则为 ad-hoc。
+dmg:
+	./scripts/package-dmg.sh
 
 clean:
 	swift package clean
