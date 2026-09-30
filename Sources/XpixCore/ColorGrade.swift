@@ -35,10 +35,12 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   /// Local contrast at a radius of about 1% of the long edge.
   public var clarity: Float = 0
   public var dehaze: Float = 0
-  /// Film grain, 0...100, and its size, 0...100 (about 1 to 4 pixels of the original).
+  /// Film grain after Capture One's: its impact, 0...100, how much the tones
+  /// it lands on move; its granularity, 0...100, the size of the grains, in
+  /// pixels of the original; and its type.
   public var grain: Float = 0
   public var grainSize: Float = 25
-  public var grainType = GrainType.film
+  public var grainType = GrainType.fine
   /// A vignette over what is kept: -100...100, darker corners positive, lighter
   /// negative; where it starts, 0...100 from the centre out; and how softly it
   /// comes in, 0...100. It follows the frame's shape.
@@ -241,12 +243,23 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     public init() {}
   }
   public enum Range: Int, CaseIterable, Sendable { case shadows, midtones, highlights }
-  /// How the grain looks. `film` is grey grain in the midtones, as black-and-white
-  /// and most colour film shows it; `color` the same with each channel its own, the
-  /// speckle of fast colour negative; `coarse` a fine grain over clumps two and a
-  /// half times its size, a pushed film; `uniform` a grain that scales each tone
-  /// by the same amount, as even in the shadows as in the highlights.
-  public enum GrainType: String, CaseIterable, Codable, Sendable { case film, color, coarse, uniform }
+  /// Capture One's six grains. Each is a texture — grains of a size, alone or
+  /// over larger clumps, round, soft or square-edged — and a response: how much
+  /// of it each tone shows, as film shows most grain in the midtones.
+  public enum GrainType: String, CaseIterable, Codable, Sendable {
+    /// Small, even grain across the midtones.
+    case fine
+    /// Grain over clumps of it, reaching down into the shadows: rich, like a silver print.
+    case silverRich
+    /// Large and blurred, a gentle texture.
+    case soft
+    /// Square-edged crystals.
+    case cubic
+    /// Very fine flat crystals, like modern tabular-grain film, which keep the highlights clean.
+    case tabular
+    /// Coarse clumps at high contrast, gritty.
+    case harsh
+  }
 
   public var isNeutral: Bool {
     var normalized = self
@@ -415,55 +428,187 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     blend.maskImage = try output(mask)
     return try output(blend).cropped(to: extent)
   }
-  /// Grain as a noise layer over the photo. Soft light leaves black and white
-  /// nearly alone and moves the midtones most, where film grain shows; `uniform`
-  /// multiplies instead. Its size is in pixels of the original, so the preview
-  /// shows it as coarse as the saved copy will have it.
+  /// Grain moves luminance only, never colour: a texture with a spread of 1 is
+  /// scaled by the type's response to the tone underneath and by the impact, in
+  /// perceived lightness, and each pixel's colour is scaled by the luminance
+  /// change that makes. Its size is in pixels of the original, so the preview
+  /// has it the same size relative to the photo as the saved copy.
   private func grained(_ image: CIImage, scale: CGFloat, extent: CGRect) throws -> CIImage {
-    let pixels = CGFloat(1 + Double(grainSize) / 100 * 3) * max(scale, 0.05)
-    let amount = CGFloat(grain) / 100 * 0.35
-    let layer: CIImage
-    switch grainType {
-    case .film: layer = try noise(pixels: pixels, amount: amount, centre: 0.5, colored: false, extent: extent)
-    case .color: layer = try noise(pixels: pixels, amount: amount, centre: 0.5, colored: true, extent: extent)
-    case .coarse:
-      // Averaging two layers narrows the spread, so each is drawn wider.
-      let fine = try noise(pixels: pixels, amount: amount * 1.4, centre: 0.5, colored: false, extent: extent)
-      let clumps = try noise(pixels: pixels * 2.5, amount: amount * 1.4, centre: 0.5, colored: false, extent: extent,
-                             offset: CGPoint(x: 997, y: 613))
-      layer = try mix(fine, clumps, 0.55)
-    case .uniform:
-      // About 1: each tone is scaled, not shifted, so the shadows are not swamped.
-      let layer = try noise(pixels: pixels, amount: amount * 0.7, centre: 1, colored: false, extent: extent)
-      let multiply = CIFilter.multiplyCompositing()
-      multiply.inputImage = layer
-      multiply.backgroundImage = image
-      return try output(multiply).cropped(to: extent)
-    }
-    let blend = CIFilter.softLightBlendMode()
-    blend.inputImage = layer
-    blend.backgroundImage = image
-    return try output(blend).cropped(to: extent)
+    let look = GrainLook(grainType)
+    let size = CGFloat(0.5 + Double(grainSize) / 100 * 2.5) * max(scale, 0.05)
+    let texture = try grainTexture(look, size: size, extent: extent)
+    // Luminance, then the relative change a unit of grain makes at it.
+    let luma = CIFilter.colorMatrix()
+    luma.inputImage = image
+    let y = CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0)
+    luma.rVector = y; luma.gVector = y; luma.bVector = y
+    let response = CIFilter.colorCurves()
+    response.inputImage = try output(luma)
+    response.curvesData = Self.grainResponse(look).withUnsafeBufferPointer { Data(buffer: $0) }
+    response.curvesDomain = CIVector(x: 0, y: 1)
+    response.colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+    let weighted = CIFilter.multiplyCompositing()
+    weighted.inputImage = texture
+    weighted.backgroundImage = try output(response)
+    // 1 + impact × response × texture, kept above 0.
+    let k = CGFloat(grain) / 100 * look.impact
+    let factor = CIFilter.colorMatrix()
+    factor.inputImage = try output(weighted)
+    factor.rVector = CIVector(x: k, y: 0, z: 0, w: 0)
+    factor.gVector = CIVector(x: 0, y: k, z: 0, w: 0)
+    factor.bVector = CIVector(x: 0, y: 0, z: k, w: 0)
+    factor.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+    factor.biasVector = CIVector(x: 1, y: 1, z: 1, w: 1)
+    let floor = CIFilter.colorClamp()
+    floor.inputImage = try output(factor)
+    floor.minComponents = CIVector(x: 0, y: 0, z: 0, w: 1)
+    floor.maxComponents = CIVector(x: 8, y: 8, z: 8, w: 1)
+    let applied = CIFilter.multiplyCompositing()
+    applied.inputImage = try output(floor).cropped(to: extent)
+    applied.backgroundImage = image
+    return try output(applied).cropped(to: extent)
   }
-  /// Noise `pixels` across, spread by `amount` about `centre`: grey from one
-  /// channel of the random image, or coloured from all three. Blurred a touch so
-  /// the grain is round rather than square pixels. `offset` takes a different
-  /// stretch of the random image, for a second layer that does not repeat the first.
-  private func noise(pixels: CGFloat, amount: CGFloat, centre: CGFloat, colored: Bool, extent: CGRect,
-                     offset: CGPoint = .zero) throws -> CIImage {
-    guard let random = CIFilter.randomGenerator().outputImage else { throw XpixError("Core Image 滤镜失败：随机噪声") }
-    let spread = CIFilter.colorMatrix()
-    spread.inputImage = random.transformed(by: CGAffineTransform(translationX: offset.x, y: offset.y))
-    spread.rVector = CIVector(x: amount, y: 0, z: 0, w: 0)
-    spread.gVector = colored ? CIVector(x: 0, y: amount, z: 0, w: 0) : CIVector(x: amount, y: 0, z: 0, w: 0)
-    spread.bVector = colored ? CIVector(x: 0, y: 0, z: amount, w: 0) : CIVector(x: amount, y: 0, z: 0, w: 0)
-    spread.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-    let bias = centre - amount / 2
-    spread.biasVector = CIVector(x: bias, y: bias, z: bias, w: 1)
-    let soften = CIFilter.gaussianBlur()
-    soften.inputImage = try output(spread).transformed(by: CGAffineTransform(scaleX: pixels, y: pixels))
-    soften.radius = Float(pixels * 0.5)
-    return try output(soften).cropped(to: extent)
+  /// What sets one type apart: its layers of grain, each a size relative to the
+  /// granularity and a share of the whole; square cells or round grains; how
+  /// hard the grains' edges are; where in the tones it shows; and how strong a
+  /// full impact is.
+  struct GrainLook {
+    var layers: [(size: CGFloat, weight: CGFloat)]
+    var square = false
+    /// 1 leaves the texture as it is; below 1 pushes it towards its extremes.
+    var hardness: CGFloat = 1
+    /// The perceived lightness it shows most at, and how far either side it reaches.
+    var peak: Double, reach: Double
+    /// Perceived lightness a full impact moves by, at the peak, one spread of the texture.
+    var impact: CGFloat
+    init(_ type: GrainType) {
+      switch type {
+      case .fine: layers = [(0.6, 1)]; peak = 0.5; reach = 0.62; impact = 0.07
+      case .silverRich: layers = [(0.7, 0.8), (1.9, 0.6)]; peak = 0.4; reach = 0.72; impact = 0.09
+      case .soft: layers = [(1.2, 1)]; peak = 0.5; reach = 0.65; impact = 0.05
+      case .cubic: layers = [(1.8, 1)]; square = true; peak = 0.5; reach = 0.62; impact = 0.075
+      case .tabular: layers = [(0.45, 1)]; peak = 0.38; reach = 0.55; impact = 0.06
+      case .harsh: layers = [(0.6, 0.9), (1.6, 0.4)]; hardness = 0.7; peak = 0.5; reach = 0.85; impact = 0.1
+      }
+    }
+  }
+  /// For each linear luminance, the relative change in linear light that moves
+  /// perceived lightness by the response there: lightness is about luminance to
+  /// the 1/2.4, so a lightness change dL at L is a luminance change of 2.4 dL / L.
+  /// Near black it is held, so the deepest shadows are not blown apart.
+  static func grainResponse(_ look: GrainLook) -> [Float] {
+    let samples = 256
+    var values = [Float]()
+    values.reserveCapacity(samples * 3)
+    for i in 0..<samples {
+      let luminance = Double(i) / Double(samples - 1)
+      let lightness = pow(luminance, 1 / 2.4)
+      // A raised cosine about the peak: none at its reach, none at white.
+      let d = min(1, abs(lightness - look.peak) / look.reach)
+      let shown = 0.5 * (1 + cos(.pi * d)) * min(1, (1 - lightness) / 0.08)
+      let relative = Float(2.4 * shown / max(lightness, 0.12))
+      values += [relative, relative, relative]
+    }
+    return values
+  }
+  /// The grain itself, grey, centred on 0 with a spread of 1: independent noise
+  /// per layer, round grains blurred to their size or square cells held at
+  /// it, summed by weight and hardened when the type is harsh.
+  private func grainTexture(_ look: GrainLook, size: CGFloat, extent: CGRect) throws -> CIImage {
+    var sum: CIImage?
+    var total: CGFloat = 0
+    for (index, layer) in look.layers.enumerated() {
+      let px = layer.size * size
+      guard let random = CIFilter.randomGenerator().outputImage else { throw XpixError("Core Image 滤镜失败：随机噪声") }
+      // Each layer from its own stretch of the random image. Its alpha is random
+      // too, and a filter would divide the noise by it, so it is set to 1.
+      var noise = random.transformed(by: CGAffineTransform(translationX: CGFloat(index) * 1117, y: CGFloat(index) * 733))
+        .cropped(to: extent.insetBy(dx: -64, dy: -64)).settingAlphaOne(in: extent.insetBy(dx: -64, dy: -64))
+      // One channel, uniform on 0...1, to a spread of 1 about 0: × √12, − √3.
+      let unit = CIFilter.colorMatrix()
+      unit.inputImage = noise
+      let r = CIVector(x: sqrt(12), y: 0, z: 0, w: 0)
+      unit.rVector = r; unit.gVector = r; unit.bVector = r
+      unit.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+      unit.biasVector = CIVector(x: -sqrt(3), y: -sqrt(3), z: -sqrt(3), w: 1)
+      noise = try output(unit)
+      var spread: CGFloat = 1
+      if look.square {
+        // Cells `px` across, their edges softened by a fraction of a pixel.
+        // Cells a whole number of pixels across: a fraction beats against the
+        // pixel grid in stripes. They keep their spread through so slight a blur.
+        let cell = px.rounded()
+        if cell > 1 { noise = noise.samplingNearest().transformed(by: CGAffineTransform(scaleX: cell, y: cell)).samplingNearest() }
+        noise = try blurred(noise, radius: 0.35, extent: extent)
+        spread = cell > 1 ? 1 : sqrt(Self.blurVariance(0.35))
+      } else if px > 0.2 {
+        noise = try blurred(noise, radius: px, extent: extent)
+        spread = sqrt(Self.blurVariance(px))
+      }
+      let w = layer.weight / spread
+      let scaled = CIFilter.colorMatrix()
+      scaled.inputImage = noise.cropped(to: extent)
+      scaled.rVector = CIVector(x: w, y: 0, z: 0, w: 0)
+      scaled.gVector = CIVector(x: 0, y: w, z: 0, w: 0)
+      scaled.bVector = CIVector(x: 0, y: 0, z: w, w: 0)
+      scaled.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+      let part = try output(scaled)
+      if let previous = sum {
+        let add = CIFilter.additionCompositing()
+        add.inputImage = part
+        add.backgroundImage = previous
+        // Addition adds the alphas too; left at 2, the next filter would halve the grain.
+        sum = try output(add).settingAlphaOne(in: extent)
+      } else {
+        sum = part
+      }
+      total += layer.weight * layer.weight
+    }
+    guard var texture = sum else { throw XpixError("颗粒类型没有层") }
+    let norm = 1 / sqrt(total)
+    let normalized = CIFilter.colorMatrix()
+    normalized.inputImage = texture
+    normalized.rVector = CIVector(x: norm, y: 0, z: 0, w: 0)
+    normalized.gVector = CIVector(x: 0, y: norm, z: 0, w: 0)
+    normalized.bVector = CIVector(x: 0, y: 0, z: norm, w: 0)
+    normalized.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+    texture = try output(normalized)
+    if look.hardness < 1 {
+      // |t|^hardness with its sign, over ±4 spreads, rescaled to a spread of 1: for
+      // a normal t, E|t|^2h = 2^h Γ(h + ½) / √π.
+      var values = [Float]()
+      let samples = 256
+      for i in 0..<samples {
+        let t = -4 + 8 * Double(i) / Double(samples - 1)
+        let h = Double(look.hardness)
+        let spread = sqrt(pow(2, h) * tgamma(h + 0.5) / Double.pi.squareRoot())
+        let v = Float((t < 0 ? -1 : 1) * pow(abs(t), h) / spread)
+        values += [v, v, v]
+      }
+      let hard = CIFilter.colorCurves()
+      hard.inputImage = texture
+      hard.curvesData = values.withUnsafeBufferPointer { Data(buffer: $0) }
+      hard.curvesDomain = CIVector(x: -4, y: 4)
+      hard.colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+      texture = try output(hard)
+    }
+    return texture.cropped(to: extent)
+  }
+  private func blurred(_ image: CIImage, radius: CGFloat, extent: CGRect) throws -> CIImage {
+    let f = CIFilter.gaussianBlur()
+    f.inputImage = image
+    f.radius = Float(radius)
+    return try output(f).cropped(to: extent)
+  }
+  /// The variance left in unit white noise by Core Image's blur at this radius:
+  /// 1 / (1 + 4πr²) from about 0.7 px, and below that as measured, since so
+  /// small a blur barely reaches the neighbouring pixels.
+  static func blurVariance(_ radius: CGFloat) -> CGFloat {
+    let measured: [(CGFloat, CGFloat)] = [(0, 1), (0.2, 0.959), (0.3, 0.685), (0.4, 0.417), (0.5, 0.2675), (0.7, 0.1413)]
+    guard radius < 0.7 else { return 1 / (1 + 4 * .pi * radius * radius) }
+    let upper = measured.firstIndex { $0.0 > radius } ?? measured.count - 1
+    let (r0, v0) = measured[upper - 1], (r1, v1) = measured[upper]
+    return v0 + (v1 - v0) * (radius - r0) / (r1 - r0)
   }
 
   /// Brightening pushes the top of the range past white, and clipping it there

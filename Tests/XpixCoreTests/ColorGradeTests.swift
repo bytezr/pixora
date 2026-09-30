@@ -320,25 +320,61 @@ extension CoreTests {
     grade.grain = 101
     XCTAssertThrowsError(try grade.validate())
   }
-  func testEachGrainTypeTexturesAndOnlyColourGrainSplitsTheChannels() throws {
-    let input = solid(0.2, 0.2, 0.2, width: 64, height: 64)
+  func testEachGrainTypeTexturesLuminanceOnlyAndSparesBlackAndWhite() throws {
     for type in ColorGrade.GrainType.allCases {
       var grade = ColorGrade()
       grade.grain = 80
       grade.grainType = type
+      // A colour, so a change of hue would show.
+      let input = solid(0.4, 0.25, 0.1, width: 64, height: 64)
       let grainy = try grade.apply(to: input)
       XCTAssertEqual(grainy.extent, input.extent, "\(type)")
+      let base = pixel(input, x: 0, y: 0)
       let samples = (0..<32).map { pixel(grainy, x: CGFloat($0 * 2), y: 20) }
       let reds = samples.map { $0[0] }
-      XCTAssertGreaterThan(reds.max()! - reds.min()!, 0.005, "\(type)")
-      let split = samples.map { max(abs($0[0] - $0[1]), abs($0[1] - $0[2])) }.max()!
-      if type == .color { XCTAssertGreaterThan(split, 0.002) } else { XCTAssertLessThan(split, 0.001, "\(type)") }
+      XCTAssertGreaterThan(reds.max()! - reds.min()!, 0.01, "\(type)")
+      // Luminance only: every channel scaled alike, so the ratios hold.
+      for p in samples { XCTAssertEqual(p[1] / p[0], base[1] / base[0], accuracy: 1e-3, "\(type)") }
+      // Black and white are left alone.
+      XCTAssertEqual(pixel(try grade.apply(to: solid(0, 0, 0, width: 16, height: 16)), x: 8, y: 8)[0], 0, accuracy: 1e-6)
+      XCTAssertEqual(pixel(try grade.apply(to: solid(1, 1, 1, width: 16, height: 16)), x: 8, y: 8)[0], 1, accuracy: 1e-3)
     }
-    // Uniform grain scales each tone, so black stays black.
-    var grade = ColorGrade()
-    grade.grain = 100
-    grade.grainType = .uniform
-    XCTAssertEqual(pixel(try grade.apply(to: solid(0, 0, 0, width: 16, height: 16)), x: 8, y: 8)[0], 0, accuracy: 1e-6)
+  }
+  /// The spread of perceived lightness, and how far its mean moved, over a flat patch.
+  func lightnessSpread(_ grade: ColorGrade, luminance: CGFloat) throws -> (spread: Double, shift: Double) {
+    let n = 96
+    let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+    let input = CIImage(color: CIColor(red: luminance, green: luminance, blue: luminance, colorSpace: space)!)
+      .cropped(to: CGRect(x: 0, y: 0, width: n, height: n))
+    let out = try grade.apply(to: input)
+    var buffer = [Float](repeating: 0, count: n * n * 4)
+    buffer.withUnsafeMutableBytes {
+      context.render(out, toBitmap: $0.baseAddress!, rowBytes: n * 16, bounds: out.extent, format: .RGBAf, colorSpace: space)
+    }
+    let values = stride(from: 0, to: buffer.count, by: 4).map { pow(Double(max(0, buffer[$0])), 1 / 2.4) }
+    let mean = values.reduce(0, +) / Double(values.count)
+    let spread = sqrt(values.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(values.count))
+    return (spread, mean - pow(Double(luminance), 1 / 2.4))
+  }
+  func testGrainIsAsStrongAsItsTypeSaysAndShowsWhereItsTypeSays() throws {
+    for type in ColorGrade.GrainType.allCases {
+      var grade = ColorGrade()
+      grade.grain = 50
+      grade.grainType = type
+      // Midtones: a visible spread, within a few hundredths, the average kept.
+      let middle = try lightnessSpread(grade, luminance: 0.18)
+      XCTAssertGreaterThan(middle.spread, 0.015, "\(type)")
+      XCTAssertLessThan(middle.spread, 0.06, "\(type)")
+      XCTAssertLessThan(abs(middle.shift), 0.01, "\(type)")
+      // Near white it fades.
+      XCTAssertLessThan(try lightnessSpread(grade, luminance: 0.95).spread, middle.spread / 4, "\(type)")
+    }
+    // Tabular keeps the highlights cleaner than fine grain; silver rich reaches deeper into the shadows.
+    var fine = ColorGrade(); fine.grain = 50
+    var tabular = fine; tabular.grainType = .tabular
+    var silver = fine; silver.grainType = .silverRich
+    XCTAssertLessThan(try lightnessSpread(tabular, luminance: 0.6).spread, try lightnessSpread(fine, luminance: 0.6).spread / 2)
+    XCTAssertGreaterThan(try lightnessSpread(silver, luminance: 0.02).spread, try lightnessSpread(fine, luminance: 0.02).spread * 1.5)
   }
   func testKelvinReadsWarmerAsHigher() {
     XCTAssertEqual(ColorGrade.kelvin(0, base: 5200), 5200, accuracy: 1e-9)

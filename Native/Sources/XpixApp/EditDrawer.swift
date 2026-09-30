@@ -468,8 +468,8 @@ struct EditDrawer: View {
                         ForEach(Self.grainTypes,id:\.0) { type,title,_ in Text(title).tag(type) }
                     }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
                         .help(Self.grainTypes.first { $0.0 == model.grade.grainType }?.2 ?? "")
-                    row("数量",$model.grade.grain,in:0...100) { String(format:"%.0f",$0) }
-                    row("大小",$model.grade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
+                    row("强度",$model.grade.grain,in:0...100) { String(format:"%.0f",$0) }
+                    row("颗粒度",$model.grade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
                         .disabled(model.grade.grain == 0)
                 }
                 section("暗角",reset:{ $0.vignette = 0; $0.vignetteMidpoint = ColorGrade().vignetteMidpoint; $0.vignetteFeather = ColorGrade().vignetteFeather }) {
@@ -529,10 +529,12 @@ struct EditDrawer: View {
     /// a RAW's white balance can be set anywhere, not only nudged.
     static let kelvinRange: ClosedRange<Float> = 2000...12000
     private static let grainTypes: [(ColorGrade.GrainType,String,String)] = [
-        (.film,"胶片","灰色颗粒，集中在中间调"),
-        (.color,"彩色","三个颜色通道各自起伏，像高感彩色负片"),
-        (.coarse,"粗粒","细颗粒叠在成团的大颗粒上，像增感冲洗"),
-        (.uniform,"均匀","按比例作用于每个亮度，暗部和亮部一样均匀"),
+        (.fine,"细腻","细小均匀的颗粒，集中在中间调"),
+        (.silverRich,"银盐","细颗粒叠在颗粒团上，一直延伸到暗部，浓郁如银盐照片"),
+        (.soft,"柔和","较大而柔和的颗粒，质感温和"),
+        (.cubic,"立方","方形边缘的晶体颗粒"),
+        (.tabular,"扁平","极细的扁平晶体，像现代扁平颗粒胶片，高光保持干净"),
+        (.harsh,"粗粝","粗大、高反差的颗粒团，颗粒感强烈"),
     ]
     private static let ranges: [(ColorGrade.Range,String)] = [(.shadows,"阴影"),(.midtones,"中间调"),(.highlights,"高光")]
     private static let rainbow: [Color] = stride(from:0.0,through:1,by:1.0 / 6).map { Color(hue:$0,saturation:0.8,brightness:0.9) }
@@ -635,6 +637,7 @@ struct EditDrawer: View {
 struct GuideOverlay: View {
     var divisions = 3
     var body: some View {
+    /// The six grains, under names of this project's own: plain words for how each looks.
         Canvas { context,size in
             var path = Path()
             for i in 1..<divisions {
