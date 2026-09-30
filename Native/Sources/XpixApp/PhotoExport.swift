@@ -18,6 +18,14 @@ actor PhotoExportService {
     /// preset is then applied to the small version instead of re-reading a RAW
     /// file six times.
     private var previewSource: (id: String,pixels: CGFloat,image: CIImage)?
+    /// Edits carried in from the edit drawer, by asset: exported through the edit,
+    /// and previewed from the frame the edit drawer last rendered rather than
+    /// from the file, so the drawer opens on the photo as it was left.
+    private var edits: [String:(grade: ColorGrade,preview: CGImage?)] = [:]
+    func carry(_ edits: [String:(grade: ColorGrade,preview: CGImage?)]) {
+        self.edits = edits
+        previewSource = nil
+    }
     /// EXIF variables are read from the file, so a watermark being typed would
     /// reopen the photo on every keystroke without this.
     private var variablesCache: (id: String,values: [String:String])?
@@ -69,7 +77,8 @@ actor PhotoExportService {
         for (index,asset) in assets.enumerated() {
             if Task.isCancelled { break }
             do {
-                var document = try pipeline.open(asset.url)
+                var document = try edits[asset.id].map { try PhotoEditService.edited(asset,grade:$0.grade,pipeline:pipeline) }
+                    ?? pipeline.open(asset.url)
                 var operations: [any ImageOperation] = []
                 if let preset { operations.append(preset) }
                 if settings.marksPhotos {
@@ -110,7 +119,7 @@ actor PhotoExportService {
         // name ending in an underscore or nothing at all.
         let cleaned = rendered.trimmingCharacters(in:CharacterSet(charactersIn:" _-"))
         let base = cleaned.isEmpty ? asset.url.deletingPathExtension().lastPathComponent : cleaned
-        let ext = configuration.output.format == "png" ? "png" : "jpg"
+        let ext = ["png","webp"].contains(configuration.output.format) ? configuration.output.format : "jpg"
         var name = base
         var suffix = 1
         while used.contains(name.lowercased()) {
@@ -156,10 +165,13 @@ actor PhotoExportService {
         // source made for the big preview was handed back to the six thumbnails,
         // which then filtered a full-size image six times over.
         if let previewSource,previewSource.id == asset.id,previewSource.pixels == pixels { return previewSource.image }
-        let document = try pipeline.open(asset.url)
-        let extent = document.image.extent
+        let source: CIImage
+        if let frame = edits[asset.id]?.preview { source = CIImage(cgImage:frame) }
+        else if let grade = edits[asset.id]?.grade { source = try PhotoEditService.edited(asset,grade:grade,pipeline:pipeline).image }
+        else { source = try pipeline.open(asset.url).image }
+        let extent = source.extent
         let scale = min(1,pixels / max(extent.width,extent.height))
-        let image = document.image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+        let image = source.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
         previewSource = (asset.id,pixels,image)
         return image
     }
@@ -174,6 +186,20 @@ actor PhotoExportService {
 /// be typed and dragged at the speed of a view instead of a render.
 struct ExportDrawer: View {
     @Bindable var model: LibraryModel
+    /// The photo is there before the first frame, so it slides in with the drawer:
+    /// the edit drawer's last frame when an edit was carried in, otherwise the
+    /// sharpest thumbnail in memory. The rendered preview replaces it when ready.
+    init(model: LibraryModel) {
+        self.model = model
+        let subject = model.selected.first ?? model.assets.first
+        var first: CGImage?
+        if model.exportFromEdit { first = model.editPreview }
+        if first == nil,let subject {
+            first = ThumbnailService.previewStages(for:subject).reversed()
+                .lazy.compactMap { model.thumbnails.cachedImage(for:subject,pixels:$0) }.first
+        }
+        _large = State(initialValue:first.map { NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height)) })
+    }
     @State private var thumbnails: [String:NSImage] = [:]
     @State private var large: NSImage?
     /// The watermark and the output name with their templates already rendered
@@ -652,7 +678,7 @@ struct ExportDrawer: View {
         section("输出") {
             VStack(alignment:.leading,spacing:6) {
                 Picker("格式",selection:formatBinding) {
-                    Text("JPEG").tag("jpg"); Text("PNG").tag("png")
+                    Text("JPEG").tag("jpg"); Text("PNG").tag("png"); Text("WebP").tag("webp")
                 }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("输出格式")
                 // Four steps, not a hundred: a stepped slider draws a tick per step
                 // and 1–100 turned the control into a hairline ruler nobody could
@@ -690,9 +716,9 @@ struct ExportDrawer: View {
         }
     }
     /// The stored format is the CLI's, which also knows `auto` and `jpeg`; the
-    /// picker offers the two the exporter actually writes.
+    /// picker offers the three the exporter actually writes.
     private var formatBinding: Binding<String> {
-        Binding(get:{ model.exportOutput.output.format == "png" ? "png" : "jpg" },
+        Binding(get:{ ["png","webp"].contains(model.exportOutput.output.format) ? model.exportOutput.output.format : "jpg" },
                 set:{ model.exportOutput.output.format = $0 })
     }
     /// A file written by hand can hold any number; the picker shows the step it is
@@ -705,7 +731,7 @@ struct ExportDrawer: View {
     }
     private var qualityCaption: String {
         guard model.exportOutput.output.format != "png" else { return "PNG 无损，不使用质量" }
-        return "JPEG 质量 \(model.exportOutput.output.quality)"
+        return "\(model.exportOutput.output.format == "webp" ? "WebP" : "JPEG") 质量 \(model.exportOutput.output.quality)"
     }
     private func presetTile(key: String,title: String) -> some View {
         let chosen = model.exportSettings.preset == key
@@ -879,7 +905,7 @@ private extension Color {
 /// slid off screen, or in the sidebar, so Esc did nothing. The key is left alone
 /// while a sheet is up (it dismisses the sheet), while an input method is
 /// composing (it cancels the composition), and in any other window.
-private struct EscapeToClose: NSViewRepresentable {
+struct EscapeToClose: NSViewRepresentable {
     var close: () -> Void
     func makeNSView(context: Context) -> Monitor { Monitor() }
     func updateNSView(_ view: Monitor,context: Context) { view.close = close }

@@ -12,6 +12,10 @@ public struct XpixError: Error, LocalizedError {
   public var errorDescription: String? { message }
 }
 public struct RAWOptions {
+  /// `neutral` is the CLI's flat starting point for grading; `standard` is Apple's
+  /// own rendering, which is what the app shows while browsing and editing.
+  public enum Rendering { case neutral, standard }
+  public var rendering: Rendering = .neutral
   public var exposure: Float = 0
   public var temperature: Float?
   public var tint: Float?
@@ -60,10 +64,12 @@ public final class Pipeline {
       guard let raw = CIRAWFilter(imageURL: url) else {
         throw XpixError("Apple RAW 不支持此文件或拍摄模式：\(url.lastPathComponent)")
       }
-      raw.boostAmount = 0
-      raw.boostShadowAmount = 0
-      if raw.isLocalToneMapSupported { raw.localToneMapAmount = 0 }
-      raw.isGamutMappingEnabled = false
+      if options.rendering == .neutral {
+        raw.boostAmount = 0
+        raw.boostShadowAmount = 0
+        if raw.isLocalToneMapSupported { raw.localToneMapAmount = 0 }
+        raw.isGamutMappingEnabled = false
+      }
       raw.isDraftModeEnabled = false
       raw.exposure = options.exposure
       if let v = options.temperature { raw.neutralTemperature = v }
@@ -156,12 +162,6 @@ public final class Pipeline {
     let temp = url.deletingLastPathComponent().appendingPathComponent(
       ".xpix-\(UUID().uuidString).\(ext)")
     defer { try? FileManager.default.removeItem(at: temp) }
-    guard
-      let destination = CGImageDestinationCreateWithURL(
-        temp as CFURL, (ext == "png" ? UTType.png.identifier : UTType.jpeg.identifier) as CFString,
-        1, nil)
-    else { throw XpixError("不能创建输出：\(url.path)") }
-    var properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
     if ext == "webp" {
       let properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
       try WebPEncoder.encode(cg, quality: configuration.output.quality, properties: properties).write(to: temp)
@@ -170,6 +170,12 @@ public final class Pipeline {
       }
       return
     }
+    guard
+      let destination = CGImageDestinationCreateWithURL(
+        temp as CFURL, (ext == "png" ? UTType.png.identifier : UTType.jpeg.identifier) as CFString,
+        1, nil)
+    else { throw XpixError("不能创建输出：\(url.path)") }
+    var properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
     properties[kCGImageDestinationLossyCompressionQuality as String] =
       Double(configuration.output.quality) / 100
     CGImageDestinationAddImage(destination, cg, properties as CFDictionary)

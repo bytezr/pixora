@@ -1,0 +1,766 @@
+import SwiftUI
+import AppKit
+import PhotoLibrary
+import XpixConfig
+import XpixCore
+
+/// Writes an edit out. The original is decoded at full size with the rendering the
+/// app browses with — a RAW through Apple's standard rendering, trimmed like its
+/// previews — so the copy looks like what was edited, not like the CLI's flat
+/// starting point. `Pipeline.write` carries the EXIF, GPS and IPTC across.
+actor PhotoEditService {
+    private let pipeline = Pipeline()
+    func saveCopy(of asset: Asset,grade: ColorGrade) throws -> URL {
+        let document = try Self.edited(asset,grade:grade,pipeline:pipeline)
+        let url = Self.copyURL(for:asset.url)
+        try pipeline.write(document,to:url,configuration:Configuration())
+        return url
+    }
+    /// The original at full size with the edit applied, the way it was seen while
+    /// editing. Export uses it too, so an edit carried into the export drawer comes
+    /// out of it exactly as it went in.
+    static func edited(_ asset: Asset,grade: ColorGrade,pipeline: Pipeline) throws -> ImageDocument {
+        var options = RAWOptions()
+        options.rendering = .standard
+        var document = try pipeline.open(asset.url,raw:options)
+        if document.isRAW {
+            // Half-float, so trimming does not cost the edit its precision.
+            guard let full = pipeline.context.createCGImage(document.image,from:document.image.extent,format:.RGBAh,
+                                                           colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
+            else { throw XpixError("RAW 渲染失败") }
+            document.image = CIImage(cgImage:ThumbnailService.trimBlackEdges(full))
+        }
+        document.image = try grade.apply(to:document.image)
+        return document
+    }
+    /// Beside the original, `_edit` added; a second save does not overwrite the first.
+    static func copyURL(for source: URL) -> URL {
+        let folder = source.deletingLastPathComponent()
+        let base = source.deletingPathExtension().lastPathComponent + "_edit"
+        var name = base
+        var suffix = 1
+        while FileManager.default.fileExists(atPath:folder.appendingPathComponent(name).appendingPathExtension("jpg").path) {
+            suffix += 1
+            name = "\(base)-\(suffix)"
+        }
+        return folder.appendingPathComponent(name).appendingPathExtension("jpg")
+    }
+}
+
+/// Renders the preview. The photo is decoded once, shrunk to screen size and kept
+/// as pixels, so a slider move re-applies the numbers to a bitmap in memory
+/// instead of going back to the file.
+actor EditRenderer {
+    private let context = CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB)!,
+                                             .cacheIntermediates:false])
+    private var source: CIImage?
+    private var scale: CGFloat = 1
+    private static let limit: CGFloat = 2560
+    /// `originalLongEdge` is the file's own size, so radii measured in its pixels
+    /// can be scaled to the preview's.
+    func load(_ image: CGImage,originalLongEdge: CGFloat) {
+        var input = CIImage(cgImage:image)
+        let long = max(input.extent.width,input.extent.height)
+        if long > Self.limit {
+            let f = CIFilter.lanczosScaleTransform()
+            f.inputImage = input
+            f.scale = Float(Self.limit / long)
+            input = f.outputImage ?? input
+        }
+        guard let cached = context.createCGImage(input,from:input.extent.integral,format:.RGBAh,
+                                                 colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
+        else { source = nil; return }
+        source = CIImage(cgImage:cached)
+        scale = originalLongEdge > 0 ? min(long,Self.limit) / originalLongEdge : 1
+    }
+    struct Request: Equatable {
+        var asset: String?
+        var grade: ColorGrade
+        /// False while cropping: turned and flipped, but the whole photo.
+        var cropped: Bool
+        var warning: Bool
+    }
+    struct Result {
+        var asset: String?
+        var preview: CGImage
+        var cropped: Bool
+        /// Red where the highlights clip, blue where the shadows do, clear
+        /// elsewhere; drawn over the preview, never into it.
+        var warning: CGImage?
+        var histogram: Histogram?
+    }
+    /// The preview, and the histogram of what it shows, counted off the rendered
+    /// preview itself. A second, small rendering for it ran the whole filter graph
+    /// again and doubled the cost of a frame.
+    func render(_ request: Request) -> Result? {
+        guard !Task.isCancelled, let source else { return nil }
+        let output = (try? request.grade.apply(to:source,scale:scale,cropped:request.cropped)) ?? source
+        guard let preview = context.createCGImage(output,from:output.extent,format:.RGBA8,
+                                                  colorSpace:CGColorSpace(name:CGColorSpace.displayP3))
+        else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let warning = request.warning ? clipping(preview) : nil
+        return Result(asset:request.asset,preview:preview,cropped:request.cropped,warning:warning,
+                      histogram:try? HistogramService.count(preview,maxDimension:640))
+    }
+    /// 修改前: the same turns, flip and crop, no grading, so it lines up with 修改后.
+    func renderBefore(_ grade: ColorGrade) -> CGImage? {
+        guard let source else { return nil }
+        let output = (try? grade.geometryOnly.apply(to:source,scale:scale)) ?? source
+        return context.createCGImage(output,from:output.extent,format:.RGBA8,
+                                     colorSpace:CGColorSpace(name:CGColorSpace.displayP3))
+    }
+    /// Read off the rendered pixels as stored, not colour-managed: a vivid P3
+    /// colour converted to sRGB would read as clipped when it is not. A channel at
+    /// 255 is clipped highlight, all three at 0 clipped shadow.
+    private let raw = CIContext(options:[.workingColorSpace:NSNull(),.outputColorSpace:NSNull()])
+    private func clipping(_ preview: CGImage) -> CGImage? {
+        let image = CIImage(cgImage:preview,options:[.colorSpace:NSNull()])
+        func mask(_ component: CIImage,above threshold: Float,invert: Bool) -> CIImage {
+            let f = CIFilter.colorThreshold()
+            f.inputImage = component
+            f.threshold = threshold
+            guard let out = f.outputImage else { return component }
+            return invert ? out.applyingFilter("CIColorInvert") : out
+        }
+        func tinted(_ mask: CIImage,_ r: CGFloat,_ g: CGFloat,_ b: CGFloat) -> CIImage {
+            // The mask's grey becomes the alpha of a premultiplied solid colour.
+            mask.applyingFilter("CIColorMatrix",parameters:[
+                "inputRVector":CIVector(x:r,y:0,z:0,w:0),"inputGVector":CIVector(x:g,y:0,z:0,w:0),
+                "inputBVector":CIVector(x:b,y:0,z:0,w:0),"inputAVector":CIVector(x:1,y:0,z:0,w:0),
+                "inputBiasVector":CIVector(x:0,y:0,z:0,w:0)])
+        }
+        let high = mask(image.applyingFilter("CIMaximumComponent"),above:0.999,invert:false)
+        let low = mask(image.applyingFilter("CIMaximumComponent"),above:0.001,invert:true)
+        let overlay = tinted(low,0.1,0.35,1).composited(over:tinted(high,1,0.15,0.1)).cropped(to:image.extent)
+        return raw.createCGImage(overlay,from:image.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
+    }
+}
+
+/// A drawer shaped like the export one: the photo on the left under a floating
+/// bar, the controls in a column on the right. 返回 and 导出 are the window
+/// toolbar's buttons, as 返回 and 导出 are for exporting.
+struct EditDrawer: View {
+    @Bindable var model: LibraryModel
+    @State private var renderer = EditRenderer()
+    @State private var original: NSImage?
+    /// The last rendered frame and the photo it is of. Shown only while that photo
+    /// is the one being edited, so it need not be cleared to switch photos — and a
+    /// frame handed in on the way back from exporting is not wiped by the reload.
+    @State private var renderedImage: NSImage?
+    @State private var renderedID: String?
+    private var rendered: NSImage? { renderedID == model.editingAsset?.id ? renderedImage : nil }
+    @State private var ready = false
+    @State private var renderRequests: AsyncStream<EditRenderer.Request>.Continuation?
+    /// Whether `rendered` is the cropped photo or the whole one the crop tool shows.
+    @State private var renderedCropped = true
+    @State private var warning: NSImage?
+    /// 修改前 with the edit's turns, flip and crop; nil while it has none.
+    @State private var before: NSImage?
+    /// Where the split comparison's divider sits, as a fraction of the width.
+    @State private var split: CGFloat = 0.5
+    /// The colour the HSL sliders are showing.
+    @State private var hslBand: ColorGrade.Band = .red
+    /// The tonal range the 色彩平衡 tabs show.
+    @State private var balanceRange: ColorGrade.Range = .shadows
+    /// The photo's own colour temperature, which 色温 is shown against: a RAW's
+    /// as-shot white balance, read from the file; nil for a photo without one.
+    @State private var asShotKelvin: Double?
+    /// Folded modules, by title; everything starts open.
+    @State private var collapsed: Set<String> = []
+    private static let bands: [(ColorGrade.Band,String,Color)] = [
+        (.red,"红色",.red),(.orange,"橙色",.orange),(.yellow,"黄色",.yellow),(.green,"绿色",.green),
+        (.aqua,"浅绿色",.cyan),(.blue,"蓝色",.blue),(.purple,"紫色",.purple),(.magenta,"洋红",.pink),
+    ]
+    /// The photo is taken from memory here, before the first frame, so it slides
+    /// in with the drawer. Loaded in `.task`, it arrived after the slide and
+    /// appeared in place — while on the way out it left with the drawer.
+    init(model: LibraryModel) {
+        self.model = model
+        _original = State(initialValue:Self.cachedImage(model))
+        // Coming back from the export drawer: the edit as it was left, not the
+        // original first and the edit a render later.
+        _renderedImage = State(initialValue:model.editPreview.map { NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height)) })
+        _renderedID = State(initialValue:model.editPreview == nil ? nil : model.editingAsset?.id)
+    }
+    private static func cachedImage(_ model: LibraryModel) -> NSImage? {
+        guard let asset = model.editingAsset else { return nil }
+        for pixels in ThumbnailService.previewStages(for:asset).reversed() {
+            if let hit = model.thumbnails.cachedImage(for:asset,pixels:pixels) {
+                return NSImage(cgImage:hit,size:NSSize(width:hit.width,height:hit.height))
+            }
+        }
+        return nil
+    }
+    var body: some View {
+        HStack(spacing:0) {
+            VStack(spacing:0) {
+                preview
+                filmstrip
+            }
+            controls
+        }
+        .background(ContentCanvas.color)
+        // Esc leaves the crop tool first, then the drawer.
+        .background(EscapeToClose { if model.editCropping { model.editCropping = false } else { model.closeEdit() } })
+        .task(id:model.editingAsset?.id) { await load() }
+        // One in-flight render and one pending value. Continuous dragging still
+        // publishes completed frames, without building a queue of obsolete edits.
+        .task(id:ready) {
+            guard ready else { return }
+            let (requests, continuation) = AsyncStream<EditRenderer.Request>.makeStream(bufferingPolicy:.bufferingNewest(1))
+            renderRequests = continuation
+            defer { continuation.finish() }
+            continuation.yield(request)
+            for await request in requests {
+                guard !Task.isCancelled else { break }
+                await render(request)
+            }
+        }
+        .onChange(of:request) { _, request in renderRequests?.yield(request) }
+        .task(id:BeforeKey(ready:ready,geometry:model.grade.geometryOnly,shown:model.editComparison != .off)) {
+            guard ready,model.editComparison != .off,model.grade.hasGeometry else { before = nil; return }
+            before = await renderer.renderBefore(model.grade).map(image)
+        }
+    }
+    private func load() async {
+        guard let asset = model.editingAsset else { return }
+        ready = false
+        // Switching from the filmstrip: the new photo from memory at once, rather
+        // than the one just left staying up until it has loaded.
+        original = Self.cachedImage(model) ?? original
+        asShotKelvin = nil
+        if ThumbnailService.rawExtensions.contains(asset.url.pathExtension.lowercased()) {
+            let url = asset.url
+            asShotKelvin = await Task.detached { CIRAWFilter(imageURL:url).map { Double($0.neutralTemperature) } }.value
+        }
+        guard let cg = try? await model.thumbnails.image(for:asset,pixels:4096,urgent:true),!Task.isCancelled else { return }
+        original = image(cg)
+        await renderer.load(cg,originalLongEdge:CGFloat(max(asset.metadata.width,asset.metadata.height)))
+        if !Task.isCancelled { ready = true }
+    }
+    private var request: EditRenderer.Request {
+        EditRenderer.Request(asset:model.editingAsset?.id,grade:model.grade,cropped:!model.editCropping,
+                             warning:model.editClipWarning)
+    }
+    private struct BeforeKey: Equatable { var ready: Bool; var geometry: ColorGrade; var shown: Bool }
+    private func render(_ request: EditRenderer.Request) async {
+        guard ready, !Task.isCancelled else { return }
+        guard let result = await renderer.render(request),!Task.isCancelled else { return }
+        // A frame finished for a photo already switched away from is not shown.
+        guard result.asset == model.editingAsset?.id else { return }
+        renderedImage = image(result.preview)
+        renderedID = result.asset
+        renderedCropped = result.cropped
+        // The export drawer starts from this frame when the edit is carried into it.
+        if result.cropped { model.editPreview = result.preview }
+        warning = result.warning.map(image)
+        model.editHistogram = result.histogram
+    }
+    private func image(_ cg: CGImage) -> NSImage { NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }
+
+    /// The gallery's filmstrip, under the photo: clicking a photo edits it. The
+    /// selection is the library's own, so leaving the drawer finds it on the
+    /// photo last edited.
+    private var filmstrip: some View {
+        PhotoGrid(assets:model.assets,folders:[],selection:$model.selection,
+                  thumbnailSize:ChromeMetrics.filmstripThumbnail,service:model.thumbnails,axis:.horizontal,
+                  topInset:0,bottomInset:0,
+                  resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
+                  open:{ _ in },openFolder:{ _ in },key:{ _ in false },
+                  rename:model.rename,trash:model.trashSelected)
+            .frame(height:ChromeMetrics.filmstrip)
+            .disabled(model.editBusy)
+            .accessibilityLabel("胶片条")
+            .onChange(of:model.selection) { _,selection in
+                guard selection.count == 1,let id = selection.first,
+                      let asset = model.assets.first(where: { $0.id == id }) else { return }
+                model.switchEdit(to:asset)
+            }
+    }
+    private var preview: some View {
+        ZStack {
+            ContentCanvas.color
+            if let original {
+                let after = rendered ?? original
+                Group {
+                    if model.editCropping {
+                        // The whole turned photo under the crop; until that frame
+                        // arrives the cropped one would put the crop in the wrong place.
+                        if let rendered,!renderedCropped {
+                            CropEditor(image:rendered,crop:$model.grade.crop,
+                                       ratio:model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
+                                                                    portrait:model.cropPortrait))
+                        } else {
+                            ProgressView()
+                        }
+                    } else {
+                        switch model.editComparison {
+                        case .off:
+                            shown(after)
+                        case .sideBySide:
+                            HStack(spacing:ChromeMetrics.margin) {
+                                Image(nsImage:before ?? original).resizable().interpolation(.high).scaledToFit()
+                                    .overlay(alignment:.topLeading) { Self.tag("修改前") }
+                                shown(after).overlay(alignment:.topLeading) { Self.tag("修改后") }
+                            }
+                        case .split:
+                            SplitComparison(before:before ?? original,after:after,fraction:$split)
+                                .overlay { if model.editGuides { GuideOverlay() } }
+                        }
+                    }
+                }
+                .padding(ChromeMetrics.margin)
+                .accessibilityLabel(model.editingAsset?.name ?? "照片")
+            } else {
+                ProgressView()
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        // A new ratio re-frames the crop: the largest of that shape, centred.
+        .onChange(of:[model.cropAspect.rawValue,String(model.cropPortrait)]) { _,_ in fitCropToAspect() }
+    }
+    /// The edited photo with what the toolbar asks to be drawn over it.
+    private func shown(_ image: NSImage) -> some View {
+        Image(nsImage:image).resizable().interpolation(.high).scaledToFit()
+            .overlay {
+                if model.editClipWarning,let warning {
+                    Image(nsImage:warning).resizable().interpolation(.none).allowsHitTesting(false)
+                }
+            }
+            .overlay { if model.editGuides { GuideOverlay() } }
+    }
+    private func fitCropToAspect() {
+        guard let rendered,let ratio = model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
+                                                             portrait:model.cropPortrait) else { return }
+        // Normalised width over height for that pixel ratio.
+        let k = Double(ratio) / Double(rendered.size.width / max(1,rendered.size.height))
+        var width = min(1,k),height = width / k
+        if height > 1 { height = 1; width = k }
+        model.grade.crop = ColorGrade.Crop(x:(1 - width) / 2,y:(1 - height) / 2,width:width,height:height)
+    }
+    static func tag(_ text: String) -> some View {
+        Text(text).font(.caption2.weight(.medium))
+            .padding(.horizontal,6).padding(.vertical,2)
+            .background(.ultraThinMaterial,in:Capsule())
+            .padding(6)
+    }
+    private var controls: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:10) {
+                section("影调",reset:{ $0.exposure = 0; $0.contrast = 0; $0.highlights = 0; $0.shadows = 0; $0.whites = 0; $0.blacks = 0 }) {
+                    row("曝光",$model.grade.exposure,in:-3...3,step:0.05) { String(format:"%+.2f EV",$0) }
+                    row("对比度",$model.grade.contrast,in:-100...100)
+                    row("高光",$model.grade.highlights,in:-100...100)
+                    row("阴影",$model.grade.shadows,in:-100...100)
+                    row("白色色阶",$model.grade.whites,in:-100...100)
+                    row("黑色色阶",$model.grade.blacks,in:-100...100)
+                }
+                section("白平衡",reset:{ $0.temperature = 0; $0.tint = 0 }) {
+                    // A RAW's colour temperature is its own, read from the file. A
+                    // JPEG's white balance is already baked into its colours, so,
+                    // as in Lightroom, it can only be shifted and is shown relative.
+                    if let base = asShotKelvin {
+                        // The slider is the Kelvin scale itself: the knob sits where
+                        // the photo's white balance is, as-shot where it was taken.
+                        let kelvin = Binding<Float>(
+                            get:{ Float(ColorGrade.kelvin(model.grade.temperature,base:base)) },
+                            // Kept inside what the grade accepts, for an as-shot value far
+                            // from the middle of the scale.
+                            set:{ model.grade.temperature = min(400,max(-400,ColorGrade.temperature(kelvin:Double($0),base:base))) })
+                        row("色温",kelvin,in:Self.kelvinRange,step:50,track:[.blue,.gray,.yellow],
+                            neutral:Float(base),alwaysFormat:true) { "\(Int(($0 / 10).rounded()) * 10) K" }
+                    } else {
+                        row("色温",$model.grade.temperature,in:-100...100,track:[.blue,.gray,.yellow])
+                    }
+                    row("色调",$model.grade.tint,in:-100...100,track:[.green,.gray,Color(red:0.85,green:0.2,blue:0.75)])
+                }
+                section("颜色",reset:{ $0.vibrance = 0; $0.saturation = 0 }) {
+                    row("自然饱和度",$model.grade.vibrance,in:-100...100)
+                    row("饱和度",$model.grade.saturation,in:-100...100)
+                }
+                section("效果",reset:{ $0.texture = 0; $0.clarity = 0; $0.dehaze = 0; $0.grain = 0; $0.grainSize = ColorGrade().grainSize }) {
+                    row("纹理",$model.grade.texture,in:-100...100)
+                    row("清晰度",$model.grade.clarity,in:-100...100)
+                    row("去雾",$model.grade.dehaze,in:-100...100)
+                    row("颗粒",$model.grade.grain,in:0...100) { String(format:"%.0f",$0) }
+                    row("颗粒大小",$model.grade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
+                        .disabled(model.grade.grain == 0)
+                }
+                section("细节",reset:{ $0.sharpness = 0; $0.noiseReduction = 0; $0.colorNoiseReduction = 0 }) {
+                    row("锐化",$model.grade.sharpness,in:0...100) { String(format:"%.0f",$0) }
+                    row("亮度降噪",$model.grade.noiseReduction,in:0...100) { String(format:"%.0f",$0) }
+                    row("色彩降噪",$model.grade.colorNoiseReduction,in:0...100) { String(format:"%.0f",$0) }
+                }
+                section("曲线",reset:{ grade in
+                    for channel in ColorGrade.CurveChannel.allCases { grade[channel] = ColorGrade.CurvePoint.linear }
+                }) {
+                    CurveAdjustment(grade:$model.grade,histogram:model.editHistogram)
+                }
+                section("HSL",reset:{ $0.hsl = ColorGrade().hsl }) {
+                    hslBands
+                    let band = hslBand
+                    let hue = band.centre / 360
+                    row("色相",hsl(band,\.hue),in:-100...100,
+                        track:[Color(hue:(hue - 30 / 360 + 1).truncatingRemainder(dividingBy:1),saturation:0.8,brightness:0.9),
+                               Color(hue:hue,saturation:0.8,brightness:0.9),
+                               Color(hue:(hue + 30 / 360).truncatingRemainder(dividingBy:1),saturation:0.8,brightness:0.9)])
+                    row("饱和度",hsl(band,\.saturation),in:-100...100,
+                        track:[.gray,Color(hue:hue,saturation:0.9,brightness:0.9)])
+                    row("明亮度",hsl(band,\.luminance),in:-100...100,
+                        track:[.black,Color(hue:hue,saturation:0.8,brightness:0.8),.white])
+                }
+                section("色彩平衡",reset:{ $0.grading = ColorGrade().grading }) {
+                    Picker("色调范围",selection:$balanceRange) {
+                        ForEach(Self.ranges,id:\.0) { range,title in Text(title).tag(range) }
+                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                    grading(balanceRange,Self.ranges.first { $0.0 == balanceRange }?.1 ?? "")
+                }
+                HStack {
+                    Spacer()
+                    Button("全部重置") { model.grade = ColorGrade() }
+                        .disabled(model.grade.isNeutral).controlSize(.small)
+                }
+                Text("调整只保存为参数，导出时才按原尺寸渲染，原图不变。")
+                    .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal:false,vertical:true)
+            }
+            .padding(.horizontal,12).padding(.top,ChromeMetrics.gap).padding(.bottom,12)
+            .disabled(model.editBusy)
+        }
+        .frame(width:300)
+    }
+    /// The RAW colour-temperature scale. Wider than a JPEG's relative ±100 because
+    /// a RAW's white balance can be set anywhere, not only nudged.
+    static let kelvinRange: ClosedRange<Float> = 2000...12000
+    private static let ranges: [(ColorGrade.Range,String)] = [(.shadows,"阴影"),(.midtones,"中间调"),(.highlights,"高光")]
+    private static let rainbow: [Color] = stride(from:0.0,through:1,by:1.0 / 6).map { Color(hue:$0,saturation:0.8,brightness:0.9) }
+    /// One tonal range: the hue it leans to, over a rainbow, and how far.
+    private func grading(_ range: ColorGrade.Range,_ title: String) -> some View {
+        // The tab above already names the range, so there is no heading here.
+        VStack(alignment:.leading,spacing:4) {
+            row("色相",$model.grade.grading[range.rawValue].hue,in:0...360,track:Self.rainbow) { String(format:"%.0f°",$0) }
+            row("强度",$model.grade.grading[range.rawValue].saturation,in:0...100) { String(format:"%.0f",$0) }
+        }
+    }
+    /// The colours as tabs: a swatch each, the chosen one ringed, a dot under any
+    /// colour that has been moved, so changes elsewhere are not forgotten.
+    private var hslBands: some View {
+        HStack(spacing:0) {
+            ForEach(Self.bands,id:\.0) { band,title,color in
+                Button { hslBand = band } label: {
+                    VStack(spacing:3) {
+                        Circle().fill(color).frame(width:16,height:16)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(hslBand == band ? 0.9 : 0),lineWidth:2).padding(-3))
+                        Circle().fill(model.grade.hsl[band.rawValue].isNeutral ? Color.clear : Color.secondary)
+                            .frame(width:4,height:4)
+                    }
+                    .frame(maxWidth:.infinity).padding(.vertical,4).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(title).accessibilityLabel(title)
+                .accessibilityAddTraits(hslBand == band ? .isSelected : [])
+            }
+        }
+    }
+    /// One value of the chosen colour.
+    private func hsl(_ band: ColorGrade.Band,_ path: WritableKeyPath<ColorGrade.HSL,Float>) -> Binding<Float> {
+        Binding(get:{ model.grade.hsl[band.rawValue][keyPath:path] },
+                set:{ model.grade.hsl[band.rawValue][keyPath:path] = $0 })
+    }
+    /// A module of the panel: a header that folds it away, and a reset for its
+    /// values alone, shown once any of them has moved.
+    private func section<Content: View>(_ title: String,reset: @escaping (inout ColorGrade) -> Void,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        var neutral = model.grade
+        reset(&neutral)
+        let changed = neutral != model.grade
+        let open = !collapsed.contains(title)
+        return VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:6) {
+                Button {
+                    withAnimation(.snappy(duration:0.2)) { if open { collapsed.insert(title) } else { collapsed.remove(title) } }
+                } label: {
+                    HStack(spacing:4) {
+                        Image(systemName:"chevron.right").font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Text(title).font(.caption.weight(.semibold))
+                        if changed { Circle().fill(Color.accentColor).frame(width:5,height:5) }
+                    }.foregroundStyle(.secondary).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(open ? "折叠\(title)" : "展开\(title)")
+                Spacer()
+                if changed {
+                    Button("重置") { reset(&model.grade) }.buttonStyle(.plain)
+                        .font(.caption2).foregroundStyle(.secondary).help("把\(title)恢复为原值")
+                }
+            }
+            if open { content() }
+            Divider().padding(.top,2)
+        }
+    }
+    /// A label, its value, and the slider under them. Double-clicking the slider
+    /// or the value puts it back to its neutral. `track` draws the scale's colours under a
+    /// slider whose ends are colours rather than amounts.
+    /// `neutral` is what a double-click returns to, zero unless given; with
+    /// `alwaysFormat` the value is shown formatted even at zero — a colour
+    /// temperature is never "0".
+    private func row(_ title: String,_ value: Binding<Float>,in range: ClosedRange<Float>,step: Float = 1,
+                     swatch: Color? = nil,track: [Color]? = nil,neutral: Float? = nil,alwaysFormat: Bool = false,
+                     format: @escaping (Float) -> String = { String(format:"%+.0f",$0) }) -> some View {
+        let neutral: Float = neutral ?? (range.contains(0) ? 0 : range.lowerBound)
+        return VStack(spacing:2) {
+            HStack(spacing:6) {
+                if let swatch { Circle().fill(swatch).frame(width:8,height:8) }
+                Text(title).font(.caption)
+                Spacer(minLength:4)
+                Text(value.wrappedValue == 0 && !alwaysFormat ? "0" : format(value.wrappedValue))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .onTapGesture(count:2) { value.wrappedValue = neutral }
+                    .help("双击归零")
+            }
+            ResetSlider(value:value,range:range,step:step,neutral:neutral)
+                .help("双击恢复默认值")
+                .accessibilityLabel(title)
+            if let track {
+                LinearGradient(colors:track,startPoint:.leading,endPoint:.trailing)
+                    .frame(height:3).clipShape(Capsule()).padding(.horizontal,6).opacity(0.8)
+            }
+        }
+    }
+}
+
+/// Thirds, drawn in white over a thin dark line so they read on any photo.
+struct GuideOverlay: View {
+    var body: some View {
+        Canvas { context,size in
+            var path = Path()
+            for i in 1...2 {
+                let x = size.width * CGFloat(i) / 3,y = size.height * CGFloat(i) / 3
+                path.move(to:CGPoint(x:x,y:0)); path.addLine(to:CGPoint(x:x,y:size.height))
+                path.move(to:CGPoint(x:0,y:y)); path.addLine(to:CGPoint(x:size.width,y:y))
+            }
+            context.stroke(path,with:.color(.black.opacity(0.35)),lineWidth:2)
+            context.stroke(path,with:.color(.white.opacity(0.75)),lineWidth:0.75)
+        }.allowsHitTesting(false)
+    }
+}
+
+/// The crop tool: the whole turned photo, the kept part clear and the rest dimmed,
+/// thirds inside. Corners and edges resize, the inside moves; with a ratio set,
+/// resizing keeps it. Everything is in fractions of the photo, as `Crop` is.
+struct CropEditor: View {
+    let image: NSImage
+    @Binding var crop: ColorGrade.Crop
+    /// Width over height in pixels, or nil for free.
+    let ratio: CGFloat?
+    @State private var grip: Grip?
+    @State private var start = ColorGrade.Crop.full
+    enum Grip { case move,left,right,top,bottom,topLeft,topRight,bottomLeft,bottomRight }
+    private static let minimum = 0.05
+    var body: some View {
+        GeometryReader { proxy in
+            let box = Self.fitted(image.size,in:proxy.size)
+            let rect = CGRect(x:crop.x * box.width,y:crop.y * box.height,width:crop.width * box.width,height:crop.height * box.height)
+            ZStack(alignment:.topLeading) {
+                Image(nsImage:image).resizable().interpolation(.high)
+                Path { path in
+                    path.addRect(CGRect(origin:.zero,size:box))
+                    path.addRect(rect)
+                }.fill(Color.black.opacity(0.55),style:FillStyle(eoFill:true))
+                GuideOverlay().frame(width:rect.width,height:rect.height).offset(x:rect.minX,y:rect.minY)
+                Rectangle().strokeBorder(.white,lineWidth:1.5)
+                    .frame(width:rect.width,height:rect.height).offset(x:rect.minX,y:rect.minY)
+                ForEach(Array(Self.handles(rect).enumerated()),id:\.offset) { _,point in
+                    RoundedRectangle(cornerRadius:1.5).fill(.white)
+                        .frame(width:10,height:10).shadow(color:.black.opacity(0.4),radius:1.5)
+                        .offset(x:point.x - 5,y:point.y - 5)
+                }
+            }
+            .frame(width:box.width,height:box.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0).onChanged { value in
+                if grip == nil { grip = Self.grip(at:value.startLocation,in:rect); start = crop }
+                guard let grip else { return }
+                crop = resized(start,grip,dx:value.translation.width / box.width,dy:value.translation.height / box.height,
+                               photo:box.width / max(1,box.height))
+            }.onEnded { _ in grip = nil })
+            .help("拖动四角或四边调整裁剪，拖动内部移动；Esc 结束裁剪")
+            .position(x:proxy.size.width / 2,y:proxy.size.height / 2)
+        }
+    }
+    private static func handles(_ r: CGRect) -> [CGPoint] {
+        [CGPoint(x:r.minX,y:r.minY),CGPoint(x:r.midX,y:r.minY),CGPoint(x:r.maxX,y:r.minY),CGPoint(x:r.maxX,y:r.midY),
+         CGPoint(x:r.maxX,y:r.maxY),CGPoint(x:r.midX,y:r.maxY),CGPoint(x:r.minX,y:r.maxY),CGPoint(x:r.minX,y:r.midY)]
+    }
+    private static func grip(at p: CGPoint,in r: CGRect) -> Grip? {
+        let reach: CGFloat = 12
+        let nearLeft = abs(p.x - r.minX) < reach,nearRight = abs(p.x - r.maxX) < reach
+        let nearTop = abs(p.y - r.minY) < reach,nearBottom = abs(p.y - r.maxY) < reach
+        let insideX = p.x > r.minX - reach && p.x < r.maxX + reach
+        let insideY = p.y > r.minY - reach && p.y < r.maxY + reach
+        switch (nearLeft,nearRight,nearTop,nearBottom) {
+        case (true,_,true,_): return .topLeft
+        case (_,true,true,_): return .topRight
+        case (true,_,_,true): return .bottomLeft
+        case (_,true,_,true): return .bottomRight
+        case (true,_,_,_) where insideY: return .left
+        case (_,true,_,_) where insideY: return .right
+        case (_,_,true,_) where insideX: return .top
+        case (_,_,_,true) where insideX: return .bottom
+        default: return r.contains(p) ? .move : nil
+        }
+    }
+    /// The crop after dragging `grip` by (dx, dy), kept inside the photo, no smaller
+    /// than the minimum, and at the ratio when one is set.
+    private func resized(_ c: ColorGrade.Crop,_ grip: Grip,dx: Double,dy: Double,photo: Double) -> ColorGrade.Crop {
+        var left = c.x,top = c.y,right = c.x + c.width,bottom = c.y + c.height
+        if grip == .move {
+            let x = min(1 - c.width,max(0,c.x + dx)),y = min(1 - c.height,max(0,c.y + dy))
+            return ColorGrade.Crop(x:x,y:y,width:c.width,height:c.height)
+        }
+        let m = Self.minimum
+        switch grip {
+        case .left,.topLeft,.bottomLeft: left = min(right - m,max(0,left + dx))
+        case .right,.topRight,.bottomRight: right = max(left + m,min(1,right + dx))
+        default: break
+        }
+        switch grip {
+        case .top,.topLeft,.topRight: top = min(bottom - m,max(0,top + dy))
+        case .bottom,.bottomLeft,.bottomRight: bottom = max(top + m,min(1,bottom + dy))
+        default: break
+        }
+        guard let ratio else { return ColorGrade.Crop(x:left,y:top,width:right - left,height:bottom - top) }
+        // Normalised width over height for the pixel ratio.
+        let k = Double(ratio) / photo
+        var width = right - left,height = bottom - top
+        switch grip {
+        case .left,.right:
+            // Width leads; height follows about the middle.
+            height = width / k
+        case .top,.bottom:
+            width = height * k
+        default:
+            // Corners: whichever side moved further leads.
+            if abs(dx) >= abs(dy) { height = width / k } else { width = height * k }
+        }
+        // The fixed corner or edge is where the drag did not reach.
+        let anchorX: Double,anchorY: Double
+        switch grip {
+        case .left,.topLeft,.bottomLeft: anchorX = c.x + c.width
+        case .right,.topRight,.bottomRight: anchorX = c.x
+        default: anchorX = c.x + c.width / 2
+        }
+        switch grip {
+        case .top,.topLeft,.topRight: anchorY = c.y + c.height
+        case .bottom,.bottomLeft,.bottomRight: anchorY = c.y
+        default: anchorY = c.y + c.height / 2
+        }
+        // Room from the anchor to the photo's edge in the direction it grows.
+        func room(_ anchor: Double,_ grows: Int) -> Double {
+            grows < 0 ? anchor : grows > 0 ? 1 - anchor : 2 * min(anchor,1 - anchor)
+        }
+        let growX = [Grip.left,.topLeft,.bottomLeft].contains(grip) ? -1 : [Grip.right,.topRight,.bottomRight].contains(grip) ? 1 : 0
+        let growY = [Grip.top,.topLeft,.topRight].contains(grip) ? -1 : [Grip.bottom,.bottomLeft,.bottomRight].contains(grip) ? 1 : 0
+        let scale = min(1,room(anchorX,growX) / max(width,1e-9),room(anchorY,growY) / max(height,1e-9))
+        width *= scale; height *= scale
+        if width < m || height < m {
+            let up = max(m / max(width,1e-9),m / max(height,1e-9)); width *= up; height *= up
+        }
+        let x = growX < 0 ? anchorX - width : growX > 0 ? anchorX : anchorX - width / 2
+        let y = growY < 0 ? anchorY - height : growY > 0 ? anchorY : anchorY - height / 2
+        return ColorGrade.Crop(x:min(max(0,x),1 - width),y:min(max(0,y),1 - height),width:min(1,width),height:min(1,height))
+    }
+    private static func fitted(_ image: CGSize,in space: CGSize) -> CGSize {
+        guard image.width > 0,image.height > 0 else { return space }
+        let scale = min(space.width / image.width,space.height / image.height)
+        return CGSize(width:image.width * scale,height:image.height * scale)
+    }
+}
+
+/// One photo, edited on the right of a divider and as it was on the left. The
+/// divider is dragged anywhere across the photo; both images are laid in the same
+/// fitted box, so the halves line up pixel for pixel.
+struct SplitComparison: View {
+    let before: NSImage
+    let after: NSImage
+    @Binding var fraction: CGFloat
+    var body: some View {
+        GeometryReader { proxy in
+            let box = Self.fitted(after.size,in:proxy.size)
+            ZStack(alignment:.topLeading) {
+                Image(nsImage:after).resizable().interpolation(.high)
+                Image(nsImage:before).resizable().interpolation(.high)
+                    .mask(alignment:.leading) { Rectangle().frame(width:box.width * fraction) }
+                Rectangle().fill(.white).frame(width:1.5)
+                    .shadow(color:.black.opacity(0.4),radius:1.5)
+                    .offset(x:box.width * fraction - 0.75)
+                Circle().fill(.white).frame(width:22,height:22)
+                    .shadow(color:.black.opacity(0.35),radius:2)
+                    .overlay(Image(systemName:"arrow.left.and.right").font(.system(size:10,weight:.bold)).foregroundStyle(.black.opacity(0.7)))
+                    .offset(x:box.width * fraction - 11,y:box.height / 2 - 11)
+                EditDrawer.tag("修改前")
+                EditDrawer.tag("修改后").frame(width:box.width,alignment:.trailing)
+            }
+            .frame(width:box.width,height:box.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0).onChanged { value in
+                fraction = min(1,max(0,value.location.x / box.width))
+            })
+            .onTapGesture(count:2) { fraction = 0.5 }
+            .help("拖动分割线对比修改前后，双击回到中间")
+            .position(x:proxy.size.width / 2,y:proxy.size.height / 2)
+        }
+    }
+    private static func fitted(_ image: CGSize,in space: CGSize) -> CGSize {
+        guard image.width > 0,image.height > 0 else { return space }
+        let scale = min(space.width / image.width,space.height / image.height)
+        return CGSize(width:image.width * scale,height:image.height * scale)
+    }
+}
+
+/// A slider without tick marks — SwiftUI's `Slider(step:)` draws one per step on
+/// macOS, a comb of them across a -100...100 range — that goes back to its
+/// neutral on a double-click anywhere on it. SwiftUI's slider takes the clicks
+/// itself, so a double-tap gesture on it was not reliably seen; this is the
+/// AppKit slider with the double-click read off the event. The step is applied
+/// to the value written back rather than to the knob, which stays continuous.
+struct ResetSlider: NSViewRepresentable {
+    @Binding var value: Float
+    var range: ClosedRange<Float>
+    var step: Float
+    var neutral: Float
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context: Context) -> Control {
+        let slider = Control(value:Double(value),minValue:Double(range.lowerBound),maxValue:Double(range.upperBound),
+                             target:context.coordinator,action:#selector(Coordinator.changed(_:)))
+        slider.controlSize = .small
+        slider.isContinuous = true
+        slider.numberOfTickMarks = 0
+        slider.reset = { [weak coordinator = context.coordinator] in coordinator?.reset() }
+        return slider
+    }
+    func updateNSView(_ slider: Control,context: Context) {
+        context.coordinator.parent = self
+        slider.minValue = Double(range.lowerBound)
+        slider.maxValue = Double(range.upperBound)
+        slider.isEnabled = context.environment.isEnabled
+        if abs(slider.doubleValue - Double(value)) > 1e-6 { slider.doubleValue = Double(value) }
+    }
+    final class Coordinator: NSObject {
+        var parent: ResetSlider
+        init(_ parent: ResetSlider) { self.parent = parent }
+        @objc func changed(_ sender: NSSlider) {
+            let step = parent.step,range = parent.range
+            let stepped = step > 0 ? (Float(sender.doubleValue) / step).rounded() * step : Float(sender.doubleValue)
+            parent.value = min(range.upperBound,max(range.lowerBound,stepped))
+        }
+        func reset() { parent.value = parent.neutral }
+    }
+    final class Control: NSSlider {
+        var reset: (() -> Void)?
+        override func mouseDown(with event: NSEvent) {
+            // The first click of the pair has already gone through as an ordinary
+            // one; the second puts value and knob back together.
+            guard event.clickCount == 2 else { super.mouseDown(with:event); return }
+            reset?()
+        }
+    }
+}

@@ -74,8 +74,11 @@ public actor HistogramService {
     /// Drawing into a fixed sRGB RGBX bitmap normalises away the source profile,
     /// the bit depth and the pixel layout, so one counting loop handles every
     /// format the library indexes.
-    static func count(_ image: CGImage) throws -> Histogram {
-        let width = image.width, height = image.height
+    public static func count(_ image: CGImage, maxDimension: Int? = nil) throws -> Histogram {
+        // Editing supplies a bound before color conversion/allocation, not merely
+        // before counting. This avoids converting a multi-megapixel frame twice.
+        let factor = maxDimension.map { min(1, Double(max(1,$0)) / Double(max(1,max(image.width,image.height)))) } ?? 1
+        let width = max(1,Int(Double(image.width) * factor)), height = max(1,Int(Double(image.height) * factor))
         guard width > 0, height > 0 else { throw LibraryError.image("图像尺寸无效") }
         guard let space = CGColorSpace(name:CGColorSpace.sRGB),
               let context = CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:0,

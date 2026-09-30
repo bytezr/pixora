@@ -17,6 +17,8 @@ import PhotoLibrary
         .commands {
             if case .success(let model) = result { PhotoCommands(model:model) }
         }
+        Window("键盘快捷键",id:"shortcuts") { ShortcutsView() }
+            .windowResizability(.contentSize)
     }
 }
 
@@ -25,8 +27,29 @@ struct LibraryView: View {
     @State private var pendingRemoval: FolderRoot?
     @State private var contentWidth: CGFloat = 0
     @FocusState private var searchFocused: Bool
+    @State private var dropTargeted = false
     var body: some View {
         NavigationSplitView { sidebar } detail: { detail }
+        // Anywhere in the window: a folder dragged from Finder is added to the
+        // library as if chosen with 添加文件夹. Files are ignored — the library is
+        // made of folders.
+        .dropDestination(for:URL.self) { urls,_ in
+            let folders = urls.filter { (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true }
+            guard !folders.isEmpty,!model.scanning,!model.operating else { return false }
+            model.addFolders(folders)
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius:12).strokeBorder(Color.accentColor,lineWidth:3)
+                    .overlay {
+                        Label("松开以添加文件夹",systemImage:"folder.badge.plus")
+                            .font(.headline).padding(.horizontal,16).padding(.vertical,10)
+                            .background(.regularMaterial,in:Capsule())
+                    }
+                    .padding(6).ignoresSafeArea().allowsHitTesting(false)
+            }
+        }
         .task { await model.start() }
         .onChange(of:model.query.search) { reload() }
         .onChange(of:model.query.minimumRating) { reload() }
@@ -280,11 +303,18 @@ struct LibraryView: View {
             // and nothing is left standing in an empty toolbar, because none of it
             // is in the toolbar any more. The sidebar is untouched — it is how you
             // change what is about to be exported.
-            browseColumn.offset(x:model.exporting ? -contentWidth : 0)
+            browseColumn.offset(x:model.exporting || model.editing ? -contentWidth : 0)
             if model.exporting {
                 ExportDrawer(model:model)
                     .frame(maxWidth:.infinity)
                     .transition(.move(edge:.trailing))
+            }
+            if model.editing {
+                // To and from the export drawer it moves like a page underneath one
+                // pushed on top: out to the left, back in from the left.
+                EditDrawer(model:model)
+                    .frame(maxWidth:.infinity)
+                    .transition(.move(edge:model.exportFromEdit ? .leading : .trailing))
             }
         }
         // The column's own width, which is how far the block has to travel to be
@@ -294,7 +324,10 @@ struct LibraryView: View {
                 Color.clear.onChange(of:proxy.size.width,initial:true) { contentWidth = proxy.size.width }
             }
         }
-        .navigationTitle(model.currentFolder?.name ?? "Pixora")
+        // While editing the window is about one photo, so it is named after it, and
+        // the subtitle carries what saving is doing.
+        .navigationTitle(model.editing ? (model.editingAsset?.name ?? "编辑") : (model.currentFolder?.name ?? "Pixora"))
+        .navigationSubtitle(model.editing ? model.editStatus : "")
         // The toolbar belongs to the window, not to the column, so it cannot
         // travel with the drawer — what it can do is change what its buttons
         // mean. The slots stay put and their contents swap, which is the only
@@ -303,29 +336,104 @@ struct LibraryView: View {
         // standing item is a morph in place.
         .toolbar {
             ToolbarItem(placement:.navigation) {
-                Button { model.exporting ? model.closeExport() : model.scan() } label: {
-                    Label(model.exporting ? "返回" : "重新扫描",
-                          systemImage:model.exporting ? "chevron.left" : "arrow.clockwise")
+                let away = model.exporting || model.editing
+                Button { model.exporting ? model.closeExport() : model.editing ? model.closeEdit() : model.scan() } label: {
+                    Label(away ? "返回" : "重新扫描",systemImage:away ? "chevron.left" : "arrow.clockwise")
                         .contentTransition(.symbolEffect(.replace))
                 }
-                .disabled(model.exporting ? model.exportBusy : (model.scanning || model.operating || model.roots.isEmpty))
-                .help(model.exporting ? "返回照片浏览 Esc" : "重新扫描")
-                .accessibilityLabel(model.exporting ? "返回" : "重新扫描")
+                .disabled(model.exporting ? model.exportBusy : model.editing ? model.editBusy
+                                          : (model.scanning || model.operating || model.roots.isEmpty))
+                .help(away ? "返回照片浏览 Esc" : "重新扫描 ⌘R")
+                .accessibilityLabel(away ? "返回" : "重新扫描")
+            }
+            // Editing sits in the middle, apart from 导出: it is a place to go,
+            // not something done to the selection. Empty while exporting.
+            // The middle: 编辑 while browsing. While editing, two groups — the
+            // photo's geometry (裁剪, 旋转, 镜像), then how it is looked at (对比,
+            // 参考线, 曝光警告). 返回 is how editing ends.
+            if model.editing {
+                ToolbarItemGroup(placement:.principal) {
+                    // The button starts and ends cropping; its menu picks the ratio.
+                    Menu {
+                        Picker("裁剪比例",selection:$model.cropAspect) {
+                            ForEach(CropAspect.allCases) { aspect in Text(aspect.title).tag(aspect) }
+                        }.pickerStyle(.inline).labelsHidden()
+                        Divider()
+                        Toggle("竖向",isOn:$model.cropPortrait)
+                            .disabled(model.cropAspect == .free || model.cropAspect == .original || model.cropAspect == .square)
+                        Button("还原裁剪") { model.resetCrop() }.disabled(model.grade.crop == .full)
+                    } label: {
+                        Label("裁剪",systemImage:"crop")
+                    } primaryAction: {
+                        model.editCropping.toggle()
+                    }
+                    .foregroundStyle(model.editCropping ? Color.accentColor : Color.primary)
+                    .help(model.editCropping ? "结束裁剪 Esc" : "裁剪；点箭头选择宽高比")
+                    .accessibilityLabel("裁剪")
+                    Button { model.rotateEdit(clockwise:false) } label: { Label("逆时针旋转",systemImage:"rotate.left") }
+                        .help("逆时针旋转 90°").accessibilityLabel("逆时针旋转")
+                    Button { model.rotateEdit(clockwise:true) } label: { Label("顺时针旋转",systemImage:"rotate.right") }
+                        .help("顺时针旋转 90°").accessibilityLabel("顺时针旋转")
+                    Button { model.mirrorEdit() } label: {
+                        Label("镜像",systemImage:"arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    }
+                    .help("水平镜像").accessibilityLabel("镜像")
+                }
+                if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.principal) }
+                ToolbarItemGroup(placement:.principal) {
+                    Menu {
+                        Picker("对比方式",selection:$model.editComparison) {
+                            ForEach(EditComparison.allCases) { mode in
+                                Label(mode.title,systemImage:mode.symbol).tag(mode)
+                            }
+                        }.pickerStyle(.inline).labelsHidden()
+                    } label: {
+                        Label("对比",systemImage:"rectangle.lefthalf.filled")
+                    }
+                    .help("对比修改前后：左右并排，或在一张图上分割显示")
+                    .accessibilityLabel("对比")
+                    Toggle(isOn:$model.editGuides) { Label("参考线",systemImage:"grid") }
+                        .toggleStyle(.button)
+                        .help("在照片上显示三分参考线").accessibilityLabel("参考线")
+                    Toggle(isOn:$model.editClipWarning) { Label("曝光警告",systemImage:"exclamationmark.triangle") }
+                        .toggleStyle(.button)
+                        .help("红色标出高光溢出，蓝色标出暗部溢出").accessibilityLabel("曝光警告")
+                }
+            } else {
+                ToolbarItem(placement:.principal) {
+                    if !model.exporting {
+                        Button { model.beginEdit() } label: {
+                            Label("编辑",systemImage:"slider.horizontal.3")
+                        }
+                        .disabled(model.selection.isEmpty || model.scanning || model.operating)
+                        .help("调整所选照片的曝光、阴影、HSL、锐度、清晰度与饱和度 ⌘E")
+                        .accessibilityLabel("编辑")
+                    }
+                }
             }
             // Empty while exporting rather than absent: an item that leaves takes
             // the items beside it along for the ride.
-            ToolbarItem(placement:.primaryAction) { if !model.exporting { viewModePicker } }
+            ToolbarItem(placement:.primaryAction) { if !model.exporting && !model.editing { viewModePicker } }
             if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.primaryAction) }
             ToolbarItemGroup(placement:.primaryAction) {
                 // One button, two halves of the same verb: open the drawer, then
                 // run what the drawer is showing.
-                Button { model.exporting ? model.runExport() : model.beginExport() } label: {
-                    Label(model.exporting ? "开始导出" : "导出",systemImage:"square.and.arrow.up")
+                if model.editing {
+                    Button { model.exportEdit() } label: {
+                        Label("导出",systemImage:"square.and.arrow.up")
+                    }
+                    .disabled(model.editBusy)
+                    .help("带着当前调整进入导出：胶片预设、水印与文件名模板 ⇧⌘E")
+                    .accessibilityLabel("导出")
+                } else {
+                    Button { model.exporting ? model.runExport() : model.beginExport() } label: {
+                        Label(model.exporting ? "开始导出" : "导出",systemImage:"square.and.arrow.up")
+                    }
+                    .disabled(model.exporting ? !model.canExport
+                                              : (model.selection.isEmpty || model.scanning || model.operating))
+                    .help(model.exporting ? "按当前设置导出所选照片" : "导出所选照片：胶片预设、水印与文件名模板 ⇧⌘E")
+                    .accessibilityLabel(model.exporting ? "开始导出" : "导出")
                 }
-                .disabled(model.exporting ? !model.canExport
-                                          : (model.selection.isEmpty || model.scanning || model.operating))
-                .help(model.exporting ? "按当前设置导出所选照片" : "导出所选照片：胶片预设、水印与文件名模板")
-                .accessibilityLabel(model.exporting ? "开始导出" : "导出")
             }
         }
     }
@@ -396,10 +504,10 @@ struct LibraryView: View {
             Text(model.selected.isEmpty ? "标记" : model.pageCount > 1 ? "已选 \(model.selected.count) 张（当前页）" : "已选 \(model.selected.count) 张")
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             HStack(spacing:4) {
-                Button { model.mark(rating:0) } label: { Image(systemName:"star.slash") }.help("清除评分 ⌘0")
+                Button { model.mark(rating:0) } label: { Image(systemName:"star.slash") }.help("清除评分 0 或 ⌘0")
                 ForEach(1...5,id:\.self) { value in
                     Button { model.mark(rating:value) } label: { Image(systemName:!model.selected.isEmpty && model.selected.allSatisfy { $0.rating >= value } ? "star.fill" : "star") }
-                        .help("设为 \(value) 星 ⌘\(value)").accessibilityLabel("\(value) 星")
+                        .help("设为 \(value) 星 \(value) 或 ⌘\(value)").accessibilityLabel("\(value) 星")
                 }
             }.disabled(model.selected.isEmpty)
             HStack(spacing:4) {

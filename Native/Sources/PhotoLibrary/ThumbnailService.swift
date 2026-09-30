@@ -105,7 +105,7 @@ public actor ThumbnailService: PhotoPreviewProvider {
     /// 3504 px) on some Sony ILCE-7M4 files and not others, so it is measured per
     /// image: an edge is trimmed only while every sampled pixel on it is black,
     /// the band found is capped at 2% of that side, and its fringe goes with it.
-    static func trimBlackEdges(_ image: CGImage) -> CGImage {
+    public static func trimBlackEdges(_ image: CGImage) -> CGImage {
         let width = image.width,height = image.height
         guard width > 2,height > 2,let space = CGColorSpace(name:CGColorSpace.sRGB),
               let context = CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:width * 4,space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue),

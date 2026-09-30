@@ -5,7 +5,13 @@ import PhotoLibrary
 /// toolbar-only and mouse-only controls are mirrored here.
 struct PhotoCommands: Commands {
     @Bindable var model: LibraryModel
+    @Environment(\.openWindow) private var openWindow
     var body: some Commands {
+        // The single-key shortcuts cannot be menu items, so the full list is here.
+        CommandGroup(replacing:.help) {
+            Button("键盘快捷键") { openWindow(id:"shortcuts") }
+                .keyboardShortcut("/",modifiers:.command)
+        }
         CommandGroup(after:.textEditing) {
             Button("查找文件名…") { model.navigator = .search; model.searchFocusRequest += 1 }
                 .keyboardShortcut("f",modifiers:.command)
@@ -38,6 +44,9 @@ struct PhotoCommands: Commands {
             Button("返回上一级") { model.goUp() }
                 .keyboardShortcut(.upArrow,modifiers:.command).disabled(!model.canGoUp)
             Button("显示所有位置") { model.openFolder(nil) }
+            Button("重新扫描") { model.scan() }
+                .keyboardShortcut("r",modifiers:.command)
+                .disabled(model.scanning || model.operating || model.roots.isEmpty || model.exporting || model.editing)
             Divider()
             Button("上一页") { model.showPage(-1) }
                 .keyboardShortcut(.leftArrow,modifiers:[.command,.option]).disabled(model.page == 0)
@@ -60,9 +69,15 @@ struct PhotoCommands: Commands {
                 }
             }
             Divider()
-            Button("导出照片…") { model.exporting = true }
-
-                .disabled(model.selection.isEmpty || model.scanning || model.operating)
+            Button(model.editing ? "结束编辑" : "编辑照片") { model.editing ? model.closeEdit() : model.beginEdit() }
+                .keyboardShortcut("e",modifiers:.command)
+                .disabled(model.editing ? model.editBusy
+                                        : (model.exporting || model.selection.isEmpty || model.scanning || model.operating))
+            // While editing, exporting carries the edit into the export drawer.
+            Button("导出照片…") { model.editing ? model.exportEdit() : model.beginExport() }
+                .keyboardShortcut("e",modifiers:[.command,.shift])
+                .disabled(model.editing ? model.editBusy
+                                        : (model.exporting || model.selection.isEmpty || model.scanning || model.operating))
             Button("导出标记为 XMP 边车…") { model.exportMarks() }
                 .disabled(model.scanning || model.operating)
             Divider()

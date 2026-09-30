@@ -632,6 +632,20 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(wide.red.firstIndex(of:wide.red.max()!),255)
         XCTAssertLessThan(wide.green.firstIndex(of:wide.green.max()!)!,40)
     }
+    func testEditingHistogramBoundsConversionAndPreservesChannelCounts() throws {
+        let space = CGColorSpace(name:CGColorSpace.sRGB)!
+        let context = CGContext(data:nil,width:2560,height:1280,bitsPerComponent:8,bytesPerRow:0,
+                                space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(colorSpace:space,components:[1,0,0,1])!)
+        context.fill(CGRect(x:0,y:0,width:2560,height:1280))
+        let histogram = try HistogramService.count(context.makeImage()!,maxDimension:640)
+        XCTAssertEqual(histogram.counted,640 * 320)
+        XCTAssertEqual(histogram.red[255],histogram.counted)
+        XCTAssertEqual(histogram.green[0],histogram.counted)
+        XCTAssertEqual(histogram.blue[0],histogram.counted)
+        let small = try HistogramService.count(try solid([0.5,0.5,0.5]),maxDimension:640)
+        XCTAssertEqual(small.counted,1600) // Small images are never enlarged.
+    }
     func testHistogramServiceCachesPerAssetVersion() async throws {
         let counter = PreviewCallCounter()
         let service = HistogramService(provider:StubPreviewProvider(source:try solid([0.5,0.5,0.5]),counter:counter))

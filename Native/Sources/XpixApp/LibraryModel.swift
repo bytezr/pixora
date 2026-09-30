@@ -3,6 +3,7 @@ import AppKit
 import Observation
 import PhotoLibrary
 import XpixConfig
+import XpixCore
 
 /// The sidebar shows one of three mutually exclusive modes; a single enum keeps
 /// them from drifting into contradictory boolean state.
@@ -130,6 +131,44 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     var exportStatus = ""
     var exportBusy = false
     var canExport: Bool { !exportBusy && exportDestination != nil && !selected.isEmpty }
+    /// The edit drawer, shaped like the export one and for the same reason kept
+    /// here: its 返回 and 存储副本 are the window toolbar's buttons.
+    var editing = false
+    var editingAsset: Asset?
+    /// The edit on screen. Only numbers are kept while editing — the preview is
+    /// rendered from a cached image — and a copy is written only on 存储副本.
+    var grade = ColorGrade()
+    /// Each photo's edit for this session, so leaving and coming back finds it.
+    @ObservationIgnored private var grades: [String:ColorGrade] = [:]
+    var editBusy = false
+    var editStatus = ""
+    /// How the edit is shown against the original. Here, not in the drawer,
+    /// because the menu that picks it is in the window toolbar; kept across
+    /// sessions, since whoever likes a split view likes it every time.
+    var editComparison: EditComparison = .off
+    /// The toolbar's view toggles while editing: thirds over the photo, and the
+    /// clipped highlights and shadows painted red and blue.
+    var editGuides = false
+    var editClipWarning = false
+    /// The crop tool is up: the whole photo is shown with the crop over it.
+    var editCropping = false
+    var cropAspect: CropAspect = .free
+    /// Fixed ratios the other way up — 2:3 instead of 3:2.
+    var cropPortrait = false
+    func rotateEdit(clockwise: Bool) { grade.rotate(clockwise:clockwise) }
+    func mirrorEdit() { grade.mirror() }
+    func resetCrop() { grade.crop = .full; cropAspect = .free }
+    /// The histogram of the edit as it stands, for the sidebar to show instead of
+    /// the original's while editing. Nil until the first render.
+    var editHistogram: Histogram?
+    /// The edit drawer's last rendered frame, which 导出 carries into the export drawer.
+    @ObservationIgnored var editPreview: CGImage?
+    /// The export drawer was opened from the edit drawer. Leaving it then goes back
+    /// to editing, and the two drawers move like pages pushed and popped: editing
+    /// leaves to the left as exporting comes in from the right, and back.
+    var exportFromEdit = false
+    @ObservationIgnored let editService = PhotoEditService()
+    var canSaveEdit: Bool { !editBusy && editingAsset != nil && !grade.isNeutral }
     /// Watermarks worth keeping, by name. Loaded when the drawer opens rather than
     /// at launch: nothing outside exporting asks about them.
     var watermarkTemplates: [WatermarkTemplate] = []
@@ -197,13 +236,29 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         guard !scanning && !operating else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        addFolders([url])
+    }
+    /// Folders chosen in the panel or dropped on the window. A drop grants the
+    /// sandbox the same access the panel does, so both take one path. Adding a
+    /// folder already in the library just opens it; the first one added is
+    /// opened and all of them are scanned.
+    func addFolders(_ urls: [URL]) {
+        guard !scanning && !operating, !urls.isEmpty else { return }
         Task {
-            do {
-                let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let root = try await repository.addRoot(url)
-                access[root.id] = try FolderAccess(root:root)
-                roots = try await repository.roots(); openFolder(BrowserFolder(rootID:root.id,path:access[root.id]!.url.path)); scan([root])
-            } catch { self.error = error.localizedDescription }
+            var added: [FolderRoot] = []
+            var failures: [String] = []
+            for url in urls {
+                do {
+                    let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let root = try await repository.addRoot(url)
+                    access[root.id] = try FolderAccess(root:root)
+                    added.append(root)
+                } catch { failures.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
+            }
+            if !failures.isEmpty { self.error = failures.joined(separator:"\n") }
+            guard let first = added.first, let scope = access[first.id] else { return }
+            do { roots = try await repository.roots() } catch { self.error = error.localizedDescription; return }
+            openFolder(BrowserFolder(rootID:first.id,path:scope.url.path)); scan(added)
         }
     }
     func restore(_ root: FolderRoot) {
@@ -455,8 +510,79 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         let text = (try? String(contentsOf:url,encoding:.utf8)) ?? ExportSettings.template
         return (ExportSettings.parse(text),(try? Configuration.parse(text)) ?? Configuration())
     }
+    func beginEdit() {
+        guard !exporting, !scanning, !operating, let asset = selected.first else { return }
+        editingAsset = asset
+        editHistogram = nil
+        editPreview = nil
+        editCropping = false
+        exportFromEdit = false
+        grade = grades[asset.id] ?? ColorGrade()
+        editStatus = ""
+        withAnimation(.smooth(duration:0.25)) { editing = true }
+    }
+    /// Moves the drawer to another photo, from the filmstrip. The one left keeps
+    /// its numbers, and the one arrived at picks up its own if it has any.
+    func switchEdit(to asset: Asset) {
+        guard editing,!editBusy,asset.id != editingAsset?.id else { return }
+        if let current = editingAsset { grades[current.id] = grade }
+        editingAsset = asset
+        grade = grades[asset.id] ?? ColorGrade()
+        editHistogram = nil
+        editPreview = nil
+        editCropping = false
+        editStatus = ""
+    }
+    /// Leaving keeps the numbers, so the photo reopens as it was left.
+    func closeEdit() {
+        guard !editBusy else { return }
+        if let asset = editingAsset { grades[asset.id] = grade }
+        withAnimation(.smooth(duration:0.25)) { editing = false }
+    }
+    /// Renders the original at full size into a JPEG beside it, with its EXIF, GPS
+    /// and IPTC, then rescans so the copy shows up in the library.
+    func saveEditedCopy() {
+        guard canSaveEdit,let asset = editingAsset else { return }
+        let grade = grade
+        grades[asset.id] = grade
+        editBusy = true; editStatus = "正在存储…"
+        Task {
+            do {
+                let url = try await editService.saveCopy(of:asset,grade:grade)
+                editStatus = "已存储 \(url.lastPathComponent)"
+                editBusy = false
+                if let root = roots.first(where: { $0.id == asset.rootID }) { scan([root]) }
+            } catch {
+                editBusy = false; editStatus = ""
+                self.error = "存储失败：\(error.localizedDescription)"
+            }
+        }
+    }
+    /// 导出 from the edit drawer: the export drawer opens on this photo with the
+    /// edit applied — previewed from the frame on screen, exported through the
+    /// edit at full size — so nothing has to be saved first.
+    func exportEdit() {
+        guard editing,!editBusy,let asset = editingAsset else { return }
+        grades[asset.id] = grade
+        let carried = [asset.id:(grade:grade,preview:editPreview)]
+        selection = [asset.id]
+        exportStatus = ""
+        // Set before the switch, so the edit drawer already carries its leftward
+        // transition when it is taken away.
+        exportFromEdit = true
+        Task {
+            // Handed over before the drawer asks for its first preview.
+            await exportService.carry(carried)
+            withAnimation(.smooth(duration:0.25)) {
+                editing = false
+                exporting = true
+            }
+        }
+    }
     func beginExport() {
-        guard !selection.isEmpty && !scanning && !operating else { return }
+        guard !editing, !selection.isEmpty && !scanning && !operating else { return }
+        // A plain export is of the originals; only 导出 from editing carries an edit.
+        Task { await exportService.carry([:]) }
         // Last run's "已导出 N 张" is not this run's news.
         exportStatus = ""
         withAnimation(.smooth(duration:0.25)) { exporting = true }
@@ -464,7 +590,23 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     /// Leaving is refused mid-export: the drawer is where the progress is shown.
     func closeExport() {
         guard !exportBusy else { return }
-        withAnimation(.smooth(duration:0.25)) { exporting = false }
+        leaveExport()
+    }
+    /// Back to where the export drawer was opened from: the edit drawer, or browsing.
+    private func leaveExport() {
+        guard exportFromEdit else {
+            withAnimation(.smooth(duration:0.25)) { exporting = false }
+            return
+        }
+        withAnimation(.smooth(duration:0.25)) {
+            exporting = false
+            editing = true
+        }
+        // Once the edit drawer is back, it leaves to the right again, as usual.
+        Task {
+            try? await Task.sleep(for:.milliseconds(350))
+            exportFromEdit = false
+        }
     }
     func chooseExportDestination() {
         let panel = NSOpenPanel()
@@ -490,7 +632,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             }
             exportBusy = false
             exportStatus = "已导出 \(report.written) 张"
-            if report.failures.isEmpty { withAnimation(.smooth(duration:0.25)) { exporting = false } }
+            if report.failures.isEmpty { leaveExport() }
             else { error = "部分照片未导出：\n" + report.failures.prefix(5).joined(separator:"\n") }
         }
     }
@@ -584,5 +726,48 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             do { try await operation() } catch { self.error = error.localizedDescription }
             operating = false; scan(roots)
         }
+    }
+}
+
+enum EditComparison: String, CaseIterable, Identifiable {
+    case off,sideBySide,split
+    var id: Self { self }
+    var title: String {
+        switch self { case .off: "不对比"; case .sideBySide: "左右并排"; case .split: "分割对比" }
+    }
+    var symbol: String {
+        switch self { case .off: "rectangle"; case .sideBySide: "rectangle.split.2x1"; case .split: "rectangle.lefthalf.filled" }
+    }
+}
+
+/// The crop tool's ratios. Fixed ones are width to height in the photo's own
+/// orientation unless turned the other way up.
+enum CropAspect: String, CaseIterable, Identifiable {
+    case free,original,square,fourThree,threeTwo,sixteenNine,fiveFour
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .free: "自由"
+        case .original: "原始比例"
+        case .square: "1:1"
+        case .fourThree: "4:3"
+        case .threeTwo: "3:2"
+        case .sixteenNine: "16:9"
+        case .fiveFour: "5:4"
+        }
+    }
+    /// Width over height in pixels, or nil for free. `photo` is the turned photo's own.
+    func ratio(photo: CGFloat,portrait: Bool) -> CGFloat? {
+        let landscape: CGFloat
+        switch self {
+        case .free: return nil
+        case .original: return photo
+        case .square: return 1
+        case .fourThree: landscape = 4 / 3
+        case .threeTwo: landscape = 3 / 2
+        case .sixteenNine: landscape = 16 / 9
+        case .fiveFour: landscape = 5 / 4
+        }
+        return portrait ? 1 / landscape : landscape
     }
 }

@@ -2,21 +2,27 @@ import SwiftUI
 import PhotoLibrary
 
 /// The sidebar's histogram section: the curve for the one selected photo, as
-/// either grey (Rec. 709 luma) or the three RGB channels overlaid.
+/// either grey (Rec. 709 luma) or the three RGB channels overlaid. While editing
+/// it follows the edit — the numbers being moved are read off this curve — and
+/// shows the original's only until the first render arrives.
 struct HistogramPanel: View {
     @Bindable var model: LibraryModel
     @State private var histogram: Histogram?
     @State private var failure: String?
     /// A histogram states one photo's exposure. With several selected there is no
     /// single answer, so the panel says so instead of showing the first one's.
-    private var subject: Asset? { model.selected.count == 1 ? model.selected.first : nil }
+    private var subject: Asset? {
+        if model.editing { return model.editingAsset }
+        return model.selected.count == 1 ? model.selected.first : nil
+    }
+    private var shown: Histogram? { model.editing ? (model.editHistogram ?? histogram) : histogram }
     var body: some View {
         VStack(spacing:4) {
             plate
             Picker("直方图通道",selection:$model.histogramMode) {
                 ForEach(HistogramMode.allCases) { mode in Text(mode.title).tag(mode) }
             }.pickerStyle(.segmented).labelsHidden().controlSize(.mini)
-                .disabled(histogram == nil).accessibilityLabel("直方图通道")
+                .disabled(shown == nil).accessibilityLabel("直方图通道")
         }.frame(height:ChromeMetrics.histogramPanel)
             .padding(.horizontal,12).padding(.bottom,8)
             .task(id:subject.map { "\($0.id):\($0.modified)" } ?? "") { await load() }
@@ -24,8 +30,8 @@ struct HistogramPanel: View {
     private var plate: some View {
         ZStack {
             RoundedRectangle(cornerRadius:8,style:.continuous).fill(.quaternary.opacity(0.5))
-            if let histogram {
-                HistogramChart(histogram:histogram,mode:model.histogramMode)
+            if let shown {
+                HistogramChart(histogram:shown,mode:model.histogramMode)
                     .padding(.horizontal,1).padding(.vertical,3)
             } else {
                 Text(message).font(.caption).foregroundStyle(.secondary)
