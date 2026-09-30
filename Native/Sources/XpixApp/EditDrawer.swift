@@ -55,11 +55,17 @@ actor EditRenderer {
                                              .cacheIntermediates:false])
     private var source: CIImage?
     private var scale: CGFloat = 1
+    /// The image as it was handed in, before shrinking, for what is zoomed into.
+    private var detailSource: CIImage?
+    private var detailScale: CGFloat = 1
     private static let limit: CGFloat = 2560
     /// `originalLongEdge` is the file's own size, so radii measured in its pixels
-    /// can be scaled to the preview's.
-    func load(_ image: CGImage,originalLongEdge: CGFloat) {
+    /// can be scaled to the preview's. Returns the preview's pixels per original pixel.
+    @discardableResult
+    func load(_ image: CGImage,originalLongEdge: CGFloat) -> CGFloat {
         var input = CIImage(cgImage:image)
+        detailSource = input
+        detailScale = originalLongEdge > 0 ? max(input.extent.width,input.extent.height) / originalLongEdge : 1
         let long = max(input.extent.width,input.extent.height)
         if long > Self.limit {
             let f = CIFilter.lanczosScaleTransform()
@@ -69,9 +75,55 @@ actor EditRenderer {
         }
         guard let cached = context.createCGImage(input,from:input.extent.integral,format:.RGBAh,
                                                  colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
-        else { source = nil; return }
+        else { source = nil; return 1 }
         source = CIImage(cgImage:cached)
         scale = originalLongEdge > 0 ? min(long,Self.limit) / originalLongEdge : 1
+        return scale
+    }
+    /// Part of the finished photo, sharper than the preview has it: what the photo
+    /// is zoomed into. Rendered from the image as loaded, and only the part asked
+    /// for, which is all Core Image computes.
+    struct DetailRequest: Equatable {
+        var asset: String?
+        var grade: ColorGrade
+        /// Fractions of the finished photo, from its top left.
+        var rect: CGRect
+        /// The pixels it will be drawn over.
+        var pixels: CGSize
+    }
+    struct Detail {
+        var asset: String?
+        var grade: ColorGrade
+        /// Where the rendered pixels fall, in fractions of the finished photo:
+        /// rounding to whole pixels moves them a little from what was asked.
+        var rect: CGRect
+        var image: CGImage
+    }
+    func renderDetail(_ request: DetailRequest) -> Detail? {
+        guard !Task.isCancelled,let detailSource,
+              let output = try? request.grade.apply(to:detailSource,scale:detailScale) else { return nil }
+        let e = output.extent
+        let region = CGRect(x:e.minX + request.rect.minX * e.width,y:e.minY + (1 - request.rect.maxY) * e.height,
+                            width:request.rect.width * e.width,height:request.rect.height * e.height).intersection(e)
+        guard region.width >= 1,region.height >= 1 else { return nil }
+        // No more pixels than there are to show; the image itself as the limit.
+        let s = min(1,request.pixels.width / region.width)
+        var image = output
+        if s < 0.999 {
+            let f = CIFilter.lanczosScaleTransform()
+            f.inputImage = output
+            f.scale = Float(s)
+            image = f.outputImage ?? output
+        }
+        let rect = CGRect(x:region.minX * s,y:region.minY * s,width:region.width * s,height:region.height * s).integral
+            .intersection(image.extent.integral)
+        guard !Task.isCancelled,
+              let cg = context.createCGImage(image,from:rect,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.displayP3))
+        else { return nil }
+        // Back to fractions of the photo, top left first.
+        let actual = CGRect(x:(rect.minX / s - e.minX) / e.width,y:1 - (rect.maxY / s - e.minY) / e.height,
+                            width:rect.width / s / e.width,height:rect.height / s / e.height)
+        return Detail(asset:request.asset,grade:request.grade,rect:actual,image:cg)
     }
     struct Request: Equatable {
         var asset: String?
@@ -158,6 +210,17 @@ struct EditDrawer: View {
     @State private var warning: NSImage?
     /// 修改前 with the edit's turns, flip and crop; nil while it has none.
     @State private var before: NSImage?
+    /// How far the photo is zoomed, 1 being fitted, and how far it is moved off
+    /// centre, in points. Only while nothing is compared or transformed.
+    @State private var zoom: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    /// The sharper part of the photo drawn over the preview once zoomed past it,
+    /// and what is wanted next.
+    @State private var detail: EditRenderer.Detail?
+    @State private var detailRegion: DetailRegion?
+    private struct DetailRegion: Equatable { var rect: CGRect; var pixels: CGSize }
+    /// The preview's pixels per original pixel, for showing the zoom as a percentage.
+    @State private var previewScale: CGFloat = 1
     /// Where the split comparison's divider sits, as a fraction of the width.
     @State private var split: CGFloat = 0.5
     /// The colour the HSL sliders are showing.
@@ -222,6 +285,21 @@ struct EditDrawer: View {
             }
         }
         .onChange(of:request) { _, request in renderRequests?.yield(request) }
+        // A newer request cancels the one in flight, so while a slider moves no
+        // detail is rendered only to be thrown away; the preview carries it.
+        .task(id:detailRequest) {
+            guard ready,let wanted = detailRequest else { return }
+            // A moment's pause, so a pan or a slider still moving costs no render.
+            try? await Task.sleep(for:.milliseconds(60))
+            guard !Task.isCancelled else { return }
+            guard let result = await renderer.renderDetail(wanted),!Task.isCancelled,
+                  result.asset == model.editingAsset?.id else { return }
+            detail = result
+        }
+        // Zoom belongs to one photo, looked at plainly.
+        .onChange(of:model.editingAsset?.id) { _,_ in resetZoom() }
+        .onChange(of:model.editComparison) { _,_ in resetZoom() }
+        .onChange(of:model.editTransforming) { _,_ in resetZoom() }
         .task(id:BeforeKey(ready:ready,geometry:model.grade.geometryOnly,shown:model.editComparison != .off)) {
             guard ready,model.editComparison != .off,model.grade.hasGeometry else { before = nil; return }
             before = await renderer.renderBefore(model.grade).map(image)
@@ -240,7 +318,7 @@ struct EditDrawer: View {
         }
         guard let cg = try? await model.thumbnails.image(for:asset,pixels:4096,urgent:true),!Task.isCancelled else { return }
         original = image(cg)
-        await renderer.load(cg,originalLongEdge:CGFloat(max(asset.metadata.width,asset.metadata.height)))
+        previewScale = await renderer.load(cg,originalLongEdge:CGFloat(max(asset.metadata.width,asset.metadata.height)))
         if !Task.isCancelled { ready = true }
     }
     private var request: EditRenderer.Request {
@@ -307,7 +385,16 @@ struct EditDrawer: View {
                     Group {
                         switch model.editComparison {
                         case .off:
-                            shown(after)
+                            ZoomablePhoto(image:after,detail:currentDetail,
+                                          originalWidth:after.size.width / max(previewScale,1e-6),
+                                          zoom:$zoom,pan:$pan,wantDetail:wantDetail) { frame in
+                                if model.editClipWarning,let warning {
+                                    Image(nsImage:warning).resizable().interpolation(.none).allowsHitTesting(false)
+                                        .frame(width:frame.width,height:frame.height)
+                                        .position(x:frame.midX,y:frame.midY)
+                                }
+                                if model.editGuides { GuideOverlay(frame:frame) }
+                            }
                         case .sideBySide:
                             HStack(spacing:ChromeMetrics.margin) {
                                 Image(nsImage:before ?? original).resizable().interpolation(.high).scaledToFit()
@@ -389,6 +476,26 @@ struct EditDrawer: View {
         .glassBar(Capsule())
         .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
         .disabled(model.editBusy)
+    }
+    /// The detail, once it is of the photo as it now stands: a slider moved since
+    /// would put the old colours over the new, so until it catches up the
+    /// preview shows alone.
+    private var currentDetail: EditRenderer.Detail? {
+        guard let detail,detail.asset == model.editingAsset?.id,detail.grade == model.grade,renderedCropped else { return nil }
+        return detail
+    }
+    private func wantDetail(_ wanted: (rect: CGRect,pixels: CGSize)?) {
+        detailRegion = wanted.map { DetailRegion(rect:$0.rect,pixels:$0.pixels) }
+    }
+    /// The region on screen with the edit as it now stands, so a slider moved
+    /// while zoomed asks for the detail again.
+    private var detailRequest: EditRenderer.DetailRequest? {
+        guard let detailRegion,!model.editTransforming,model.editComparison == .off else { return nil }
+        return EditRenderer.DetailRequest(asset:model.editingAsset?.id,grade:model.grade,
+                                          rect:detailRegion.rect,pixels:detailRegion.pixels)
+    }
+    private func resetZoom() {
+        zoom = 1; pan = .zero; detail = nil; detailRegion = nil
     }
     /// The edited photo with what the toolbar asks to be drawn over it.
     private func shown(_ image: NSImage) -> some View {
@@ -528,6 +635,7 @@ struct EditDrawer: View {
     /// The RAW colour-temperature scale. Wider than a JPEG's relative ±100 because
     /// a RAW's white balance can be set anywhere, not only nudged.
     static let kelvinRange: ClosedRange<Float> = 2000...12000
+    /// The six grains, under names of this project's own: plain words for how each looks.
     private static let grainTypes: [(ColorGrade.GrainType,String,String)] = [
         (.fine,"细腻","细小均匀的颗粒，集中在中间调"),
         (.silverRich,"银盐","细颗粒叠在颗粒团上，一直延伸到暗部，浓郁如银盐照片"),
@@ -636,14 +744,17 @@ struct EditDrawer: View {
 /// finer grid, for lining up a horizon while the photo is turned.
 struct GuideOverlay: View {
     var divisions = 3
+    /// Where the photo is, when it is larger than the view drawn in — zoomed in,
+    /// the guides are drawn over the part on screen only; nil for the whole view.
+    var frame: CGRect?
     var body: some View {
-    /// The six grains, under names of this project's own: plain words for how each looks.
         Canvas { context,size in
+            let r = frame ?? CGRect(origin:.zero,size:size)
             var path = Path()
             for i in 1..<divisions {
-                let x = size.width * CGFloat(i) / CGFloat(divisions),y = size.height * CGFloat(i) / CGFloat(divisions)
-                path.move(to:CGPoint(x:x,y:0)); path.addLine(to:CGPoint(x:x,y:size.height))
-                path.move(to:CGPoint(x:0,y:y)); path.addLine(to:CGPoint(x:size.width,y:y))
+                let x = r.minX + r.width * CGFloat(i) / CGFloat(divisions),y = r.minY + r.height * CGFloat(i) / CGFloat(divisions)
+                path.move(to:CGPoint(x:x,y:max(0,r.minY))); path.addLine(to:CGPoint(x:x,y:min(size.height,r.maxY)))
+                path.move(to:CGPoint(x:max(0,r.minX),y:y)); path.addLine(to:CGPoint(x:min(size.width,r.maxX),y:y))
             }
             context.stroke(path,with:.color(.black.opacity(0.35)),lineWidth:2)
             context.stroke(path,with:.color(.white.opacity(0.75)),lineWidth:0.75)
@@ -822,6 +933,148 @@ struct TransformEditor: View {
         guard image.width > 0,image.height > 0 else { return space }
         let scale = min(space.width / image.width,space.height / image.height)
         return CGSize(width:image.width * scale,height:image.height * scale)
+    }
+}
+
+/// The edited photo, fitted, and zoomed with the wheel or a pinch about the
+/// pointer, as the inspector zooms; dragged to pan once zoomed; a double-click
+/// between fitted and 100%. Past the preview's own pixels the part on screen is
+/// asked for again, sharper, and drawn over it. The overlay is given where the
+/// photo is on screen, so what it draws stays in step at any zoom without being
+/// drawn at the photo's zoomed size.
+struct ZoomablePhoto<Overlay: View>: View {
+    let image: NSImage
+    let detail: EditRenderer.Detail?
+    /// The finished photo's width in the original's pixels: where 100% is.
+    let originalWidth: CGFloat
+    @Binding var zoom: CGFloat
+    @Binding var pan: CGSize
+    /// Called with the part on screen and its pixels once the preview is too
+    /// coarse for it, and with nil once it is not.
+    var wantDetail: ((rect: CGRect,pixels: CGSize)?) -> Void
+    @ViewBuilder var overlay: (CGRect) -> Overlay
+    @Environment(\.displayScale) private var displayScale
+    @State private var panStart: CGSize?
+    var body: some View {
+        GeometryReader { proxy in
+            let view = proxy.size
+            let box = Self.fitted(image.size,in:view)
+            let shown = CGSize(width:box.width * zoom,height:box.height * zoom)
+            let frame = CGRect(x:(view.width - shown.width) / 2 + pan.width,y:(view.height - shown.height) / 2 + pan.height,
+                               width:shown.width,height:shown.height)
+            let full = max(1,originalWidth / max(1,box.width * displayScale))
+            ZStack(alignment:.topLeading) {
+                Image(nsImage:image).resizable().interpolation(.high)
+                    .frame(width:frame.width,height:frame.height)
+                    .position(x:frame.midX,y:frame.midY)
+                if let detail {
+                    Image(nsImage:NSImage(cgImage:detail.image,size:NSSize(width:detail.image.width,height:detail.image.height)))
+                        .resizable().interpolation(.high)
+                        .frame(width:detail.rect.width * frame.width,height:detail.rect.height * frame.height)
+                        .position(x:frame.minX + detail.rect.midX * frame.width,y:frame.minY + detail.rect.midY * frame.height)
+                }
+                overlay(frame)
+            }
+            .frame(width:view.width,height:view.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .background(WheelZoom { factor,point in zoom(by:factor,at:point,box:box,view:view,full:full) })
+            .gesture(DragGesture(minimumDistance:2).onChanged { value in
+                guard zoom > 1 else { return }
+                let start = panStart ?? pan
+                panStart = start
+                pan = Self.clamped(CGSize(width:start.width + value.translation.width,height:start.height + value.translation.height),
+                                   box:box,zoom:zoom,view:view)
+            }.onEnded { _ in panStart = nil })
+            .simultaneousGesture(SpatialTapGesture(count:2).onEnded { value in
+                // Fitted to 100%, and back; a photo smaller than 100% fitted goes to twice.
+                let target = zoom > 1.01 ? 1 : (full > 1.05 ? full : 2)
+                zoom(by:target / zoom,at:value.location,box:box,view:view,full:full)
+            })
+            .overlay(alignment:.bottomTrailing) {
+                if zoom > 1.001 {
+                    Button { withAnimation(.snappy(duration:0.2)) { zoom = 1; pan = .zero } } label: {
+                        Text("\(Int((shown.width * displayScale / max(1,originalWidth) * 100).rounded()))%")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .padding(.horizontal,7).padding(.vertical,3)
+                            .background(.ultraThinMaterial,in:Capsule())
+                    }
+                    .buttonStyle(.plain).padding(8)
+                    .help("当前缩放；点按适应窗口").accessibilityLabel("适应窗口")
+                }
+            }
+            .onChange(of:DetailKey(frame:frame,view:view,image:image.size,scale:displayScale),initial:true) { _,key in
+                wantDetail(Self.needed(key))
+            }
+            .help("滚轮或捏合缩放，拖动平移，双击在适应窗口与 100% 之间切换")
+        }
+    }
+    private struct DetailKey: Equatable { var frame: CGRect; var view: CGSize; var image: CGSize; var scale: CGFloat }
+    /// The part of the photo on screen, in fractions of it, and the pixels it
+    /// covers — once those are more than the preview has.
+    private static func needed(_ key: DetailKey) -> (rect: CGRect,pixels: CGSize)? {
+        let f = key.frame
+        guard f.width * key.scale > key.image.width * 1.05 else { return nil }
+        let visible = f.intersection(CGRect(origin:.zero,size:key.view))
+        guard visible.width > 1,visible.height > 1 else { return nil }
+        let rect = CGRect(x:(visible.minX - f.minX) / f.width,y:(visible.minY - f.minY) / f.height,
+                          width:visible.width / f.width,height:visible.height / f.height)
+        return (rect,CGSize(width:visible.width * key.scale,height:visible.height * key.scale))
+    }
+    /// Zooms by `factor` keeping the point under `point` where it is: up to twice
+    /// 100%, never below fitted.
+    private func zoom(by factor: CGFloat,at point: CGPoint,box: CGSize,view: CGSize,full: CGFloat) {
+        let next = min(max(2,full * 2),max(1,zoom * factor))
+        guard next != zoom else { return }
+        // The point, from the photo's centre, in fitted points.
+        let q = CGPoint(x:(point.x - view.width / 2 - pan.width) / zoom,y:(point.y - view.height / 2 - pan.height) / zoom)
+        let moved = CGSize(width:point.x - view.width / 2 - q.x * next,height:point.y - view.height / 2 - q.y * next)
+        zoom = next
+        pan = Self.clamped(moved,box:box,zoom:next,view:view)
+    }
+    /// No further than keeps the photo over the view, and centred on an axis it does not fill.
+    private static func clamped(_ pan: CGSize,box: CGSize,zoom: CGFloat,view: CGSize) -> CGSize {
+        let x = max(0,(box.width * zoom - view.width) / 2),y = max(0,(box.height * zoom - view.height) / 2)
+        return CGSize(width:min(x,max(-x,pan.width)),height:min(y,max(-y,pan.height)))
+    }
+    private static func fitted(_ image: CGSize,in space: CGSize) -> CGSize {
+        guard image.width > 0,image.height > 0 else { return space }
+        let scale = min(space.width / image.width,space.height / image.height)
+        return CGSize(width:image.width * scale,height:image.height * scale)
+    }
+}
+
+/// The wheel and a trackpad pinch over the view it backs, as zoom factors at a
+/// point in its own top-left coordinates. SwiftUI has no wheel gesture on macOS,
+/// so a local event monitor reads them while the pointer is over this view.
+private struct WheelZoom: NSViewRepresentable {
+    var zoom: (CGFloat,CGPoint) -> Void
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ view: Catcher,context: Context) { view.zoom = zoom }
+    static func dismantleNSView(_ view: Catcher,coordinator: ()) { view.stop() }
+    final class Catcher: NSView {
+        var zoom: ((CGFloat,CGPoint) -> Void)?
+        private var monitor: Any?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching:[.scrollWheel,.magnify]) { [weak self] event in
+                guard let self,let window,event.window === window else { return event }
+                let point = convert(event.locationInWindow,from:nil)
+                guard bounds.contains(point) else { return event }
+                // The same rates as the inspector's, so a notch zooms alike in both.
+                let factor = event.type == .magnify ? 1 + event.magnification
+                    : 1 + event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.004 : 0.05)
+                guard factor != 1 else { return nil }
+                zoom?(factor,point)
+                return nil
+            }
+        }
+        func stop() { if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil }
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     }
 }
 

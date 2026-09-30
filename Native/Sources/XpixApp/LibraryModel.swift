@@ -374,6 +374,13 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         inspecting = []; inspectorFocus = nil
         inspectorWindow.close()
     }
+    /// A double-click in the inspector: it closes, and that photo, alone, goes
+    /// into the edit drawer.
+    func editFromInspector(_ asset: Asset) {
+        closeInspector()
+        selection = [asset.id]
+        beginEdit()
+    }
     /// Marks go to the focused photo alone — comparing two frames is how you
     /// decide which one of them to rate.
     func markInspected(rating: Int? = nil,flag: Int? = nil,label: Int? = nil) {

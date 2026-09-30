@@ -26,6 +26,8 @@ struct ShortcutsView: View {
         ("查看器",[
             Shortcut(keys:"← / →",action:"上一张 / 下一张（对比时切换焦点）"),
             Shortcut(keys:"0–5、P / X / U",action:"标记当前照片"),
+            Shortcut(keys:"滚轮 / 捏合",action:"缩放"),
+            Shortcut(keys:"双击",action:"编辑这张照片"),
             Shortcut(keys:"Esc / 空格",action:"关闭"),
         ]),
         ("画廊",[
@@ -33,6 +35,8 @@ struct ShortcutsView: View {
         ]),
         ("编辑与导出",[
             Shortcut(keys:"⌘E",action:"编辑所选照片"),
+            Shortcut(keys:"滚轮 / 捏合",action:"缩放编辑中的照片，拖动平移"),
+            Shortcut(keys:"双击照片",action:"适应窗口 / 100%"),
             Shortcut(keys:"⇧⌘E",action:"导出所选照片"),
             Shortcut(keys:"Esc",action:"返回照片浏览"),
         ]),

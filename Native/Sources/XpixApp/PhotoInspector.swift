@@ -48,6 +48,7 @@ struct InspectorView: View {
                       selected:!alone && asset.id == focused?.id,
                       focus:{ model.inspectorFocus = asset.id },
                       menu:{ menu(for:asset) },
+                      open:{ model.editFromInspector(asset) },
                       // Stepping only happens with one photo up; a comparison has no neighbours.
                       loaded:{ if alone { model.prefetchNeighbours(of:asset) } })
     }
@@ -97,6 +98,8 @@ private struct InspectorTile: View {
     let selected: Bool
     var focus: () -> Void
     var menu: () -> NSMenu
+    /// A double-click: the photo, in the edit drawer.
+    var open: () -> Void
     /// Called once the large preview is up.
     var loaded: () -> Void = {}
     @State private var image: NSImage?
@@ -106,7 +109,7 @@ private struct InspectorTile: View {
             ZStack {
                 // The grid's thumbnail straight from memory until the task's own image
                 // arrives, so opening a photo never draws a frame of black.
-                if let image = image ?? cachedThumbnail { ZoomableImage(image:image,identity:asset.id,sync:zoom,focus:focus,menu:menu) }
+                if let image = image ?? cachedThumbnail { ZoomableImage(image:image,identity:asset.id,sync:zoom,focus:focus,menu:menu,open:open) }
                 else if let failure {
                     ContentUnavailableView("无法预览",systemImage:"photo.badge.exclamationmark",description:Text(failure))
                 } else { ProgressView() }
@@ -160,7 +163,8 @@ private struct InspectorTile: View {
     }
 }
 
-/// Fit on arrival, then pinch or wheel to zoom. `NSScrollView` gives trackpad
+/// Fit on arrival, then pinch or wheel to zoom; a double-click opens the photo in
+/// the edit drawer. `NSScrollView` gives trackpad
 /// magnification for free; the wheel has to be taken over, since its default is
 /// to scroll a photo that has nowhere to scroll until it is zoomed in.
 struct ZoomableImage: NSViewRepresentable {
@@ -170,6 +174,7 @@ struct ZoomableImage: NSViewRepresentable {
     var sync: ZoomSync
     var focus: () -> Void
     var menu: () -> NSMenu
+    var open: () -> Void
     func makeNSView(context: Context) -> ZoomScrollView {
         let view = ZoomScrollView()
         view.sync = sync
@@ -179,6 +184,7 @@ struct ZoomableImage: NSViewRepresentable {
     func updateNSView(_ view: ZoomScrollView,context: Context) {
         view.focusHandler = focus
         view.menuHandler = menu
+        view.openHandler = open
         view.display(image,identity:identity)
     }
 }
@@ -202,6 +208,7 @@ final class CentringClipView: NSClipView {
 final class ZoomScrollView: NSScrollView {
     var focusHandler: (() -> Void)?
     var menuHandler: (() -> NSMenu)?
+    var openHandler: (() -> Void)?
     weak var sync: ZoomSync?
     private var applying = false
     private let picture = NSImageView()
@@ -278,8 +285,10 @@ final class ZoomScrollView: NSScrollView {
         focusHandler?()
         drag = (event.locationInWindow,contentView.bounds.origin)
         super.mouseDown(with:event)
+        // A double-click edits the photo; the wheel and a pinch are how it zooms.
         guard event.clickCount == 2 else { return }
-        zoom(to:magnification > 1.01 ? 1 : 3,at:event)
+        drag = nil
+        openHandler?()
     }
     /// Drag to pan the zoomed photo. Measured from where the drag started in window
     /// coordinates, which do not move under the drag the way the clip view's own do,
