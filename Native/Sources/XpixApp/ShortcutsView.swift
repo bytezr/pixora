@@ -9,6 +9,7 @@ struct ShortcutsView: View {
     static let groups: [(String,[Shortcut])] = [
         ("浏览",[
             Shortcut(keys:"空格 / ↩",action:"查看所选照片"),
+            Shortcut(keys:"双击照片",action:"编辑这张照片（网格、胶片条与画廊大图）"),
             Shortcut(keys:"⌘F",action:"查找文件名"),
             Shortcut(keys:"⌘↑",action:"返回上一级"),
             Shortcut(keys:"⌥⌘← / ⌥⌘→",action:"上一页 / 下一页"),

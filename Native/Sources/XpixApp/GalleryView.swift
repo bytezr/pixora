@@ -70,13 +70,13 @@ struct GalleryView: View {
             .padding([.horizontal,.bottom],ChromeMetrics.margin)
     }
     /// The same cells as the grid, laid out horizontally: one click to change the
-    /// stage, double-click for the full preview.
+    /// stage, double-click to edit, Space or Return for the full preview.
     private var filmstrip: some View {
         PhotoGrid(assets:model.assets,folders:[],selection:$model.selection,
                   thumbnailSize:ChromeMetrics.filmstripThumbnail,service:model.thumbnails,axis:.horizontal,
                   topInset:0,bottomInset:0,
                   resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
-                  open:open,openFolder:{ _ in },key:key,
+                  open:open,edit:{ model.edit($0) },openFolder:{ _ in },key:key,
                   rename:model.rename,trash:model.trashSelected)
             .frame(height:ChromeMetrics.filmstrip)
             .accessibilityLabel("胶片条")

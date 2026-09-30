@@ -19,7 +19,10 @@ struct PhotoGrid: NSViewRepresentable {
     /// Changes when the folder or page changes, which is the only time the grid
     /// should jump back to the top.
     var resetToken: String
+    /// Space and Return, and 查看 in the menu: the inspector.
     var open: (Asset) -> Void
+    /// A double-click on a photo: the edit drawer. A folder opens either way.
+    var edit: (Asset) -> Void = { _ in }
     var openFolder: (BrowserFolder) -> Void
     var key: (NSEvent) -> Bool
     var rename: (Asset) -> Void
@@ -47,7 +50,8 @@ struct PhotoGrid: NSViewRepresentable {
             guard let grid,let coordinator else { return }
             coordinator.publish(grid)
         }
-        grid.doubleAction = { context.coordinator.open($0) }
+        grid.openAction = { context.coordinator.open($0) }
+        grid.doubleClickAction = { context.coordinator.doubleClick($0) }
         grid.contextAction = { context.coordinator.menu($0) }
         scroll.documentView = grid; return scroll
     }
@@ -148,6 +152,11 @@ struct PhotoGrid: NSViewRepresentable {
             if index < parent.folders.count { parent.openFolder(parent.folders[index]) }
             else { parent.open(parent.assets[index-parent.folders.count]) }
         }
+        func doubleClick(_ index: Int) {
+            guard index < parent.count else { return }
+            if index < parent.folders.count { parent.openFolder(parent.folders[index]) }
+            else { parent.edit(parent.assets[index-parent.folders.count]) }
+        }
         func menu(_ index: Int) -> NSMenu? {
             guard index < parent.count else { return nil }
             let menu = NSMenu()
@@ -159,7 +168,7 @@ struct PhotoGrid: NSViewRepresentable {
             }
             let asset = parent.assets[index-parent.folders.count]
             if !parent.selection.contains(asset.id) { parent.selection = [asset.id] }
-            for (title,action) in [("查看", { self.parent.open(asset) }), ("在 Finder 中显示", { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }), ("用默认应用打开", { NSWorkspace.shared.open(asset.url); return () }), ("重命名…", { self.parent.rename(asset) }), ("移到废纸篓…", { self.parent.trash() })] {
+            for (title,action) in [("查看", { self.parent.open(asset) }), ("编辑", { self.parent.edit(asset) }), ("在 Finder 中显示", { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }), ("用默认应用打开", { NSWorkspace.shared.open(asset.url); return () }), ("重命名…", { self.parent.rename(asset) }), ("移到废纸篓…", { self.parent.trash() })] {
                 menu.addItem(ActionMenuItem(title:title,action:action))
             }
             return menu
@@ -196,7 +205,9 @@ final class FilmstripScrollView: NSScrollView {
 }
 final class KeyboardCollectionView: NSCollectionView {
     var keyHandler: ((NSEvent)->Bool)?
-    var doubleAction: ((Int)->Void)?
+    /// Return and Space on the selection.
+    var openAction: ((Int)->Void)?
+    var doubleClickAction: ((Int)->Void)?
     var contextAction: ((Int)->NSMenu?)?
     var selectionChanged: (() -> Void)?
     /// The item a ⇧-click measures its run from: the last one clicked without it.
@@ -204,7 +215,7 @@ final class KeyboardCollectionView: NSCollectionView {
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command, event.charactersIgnoringModifiers == "a" { selectAll(nil); return }
         if event.keyCode == 36 || event.charactersIgnoringModifiers == " " {
-            if let index = selectionIndexPaths.sorted(by: { $0.item < $1.item }).first { doubleAction?(index.item); return }
+            if let index = selectionIndexPaths.sorted(by: { $0.item < $1.item }).first { openAction?(index.item); return }
         }
         if keyHandler?(event) != true { super.keyDown(with:event) }
     }
@@ -227,7 +238,7 @@ final class KeyboardCollectionView: NSCollectionView {
         }
         super.mouseDown(with:event)
         anchor = GridSelection.anchor(after:index.item,extend:extend,previous:anchor)
-        if event.clickCount == 2 { doubleAction?(index.item) }
+        if event.clickCount == 2 { doubleClickAction?(index.item) }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let index = indexPathForItem(at:convert(event.locationInWindow,from:nil)) else { return nil }

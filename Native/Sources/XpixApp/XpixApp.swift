@@ -447,7 +447,7 @@ struct LibraryView: View {
             PhotoGrid(assets:model.assets,folders:model.visibleFolders,selection:$model.selection,thumbnailSize:model.thumbnailSize,service:model.thumbnails,
                       topInset:ChromeMetrics.top,bottomInset:ChromeMetrics.bottom,
                       resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
-                      open:{ model.inspect($0) },
+                      open:{ model.inspect($0) },edit:{ model.edit($0) },
                       openFolder:{ model.openFolder($0) },key:handleKey,rename:model.rename,trash:model.trashSelected)
         }
     }
