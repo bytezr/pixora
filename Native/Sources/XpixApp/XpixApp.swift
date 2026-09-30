@@ -49,6 +49,11 @@ struct LibraryView: View {
     /// suppressed that and left the title row as a separate opaque band.
     private var sidebar: some View {
         navigatorTabs
+            // The inset reaches the lists only as a scroll content inset: their
+            // scroll views still run the full column height, so rows scrolled down
+            // drew under the unbacked panels. The mask stops the navigator at the
+            // panels' top edge; above, it still reaches under the title bar.
+            .mask { Rectangle().ignoresSafeArea(edges:.top) }
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:0) {
                     SidebarPanel(title:"拍摄信息",symbol:"info.circle",expanded:$model.infoExpanded) { informationPanel }
