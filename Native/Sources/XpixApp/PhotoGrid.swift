@@ -28,7 +28,7 @@ struct PhotoGrid: NSViewRepresentable {
     func id(at index: Int) -> String { index < folders.count ? folders[index].id : assets[index-folders.count].id }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = axis == .horizontal ? FilmstripScrollView() : NSScrollView()
         scroll.hasVerticalScroller = axis == .vertical; scroll.hasHorizontalScroller = axis == .horizontal
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top:topInset,left:0,bottom:bottomInset,right:0)
@@ -171,6 +171,28 @@ final class ActionMenuItem: NSMenuItem {
     init(title: String,action: @escaping () -> Void) { callback = action; super.init(title:title,action:#selector(run),keyEquivalent:""); target = self }
     required init(coder: NSCoder) { fatalError("init(coder:) unsupported") }
     @objc private func run() { callback() }
+}
+/// A mouse wheel only turns vertically, and a horizontal scroll view ignores
+/// vertical deltas, so the filmstrip did not move under the wheel at all. Vertical
+/// scrolling moves the strip directly: down moves it toward later photos.
+/// Re-sending the event with its axes swapped lost the deltas of precise events
+/// (smooth-scrolling mice), and a line only moved 10 pt, which read as no response.
+/// Horizontal swipes still go to the scroll view, keeping momentum and elasticity.
+final class FilmstripScrollView: NSScrollView {
+    /// Points per wheel line: about half a filmstrip thumbnail per notch.
+    private let lineStep: CGFloat = 40
+    override func scrollWheel(with event: NSEvent) {
+        guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),let document = documentView else {
+            super.scrollWheel(with:event); return
+        }
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * lineStep
+        let clip = contentView
+        let maxX = max(0,document.frame.width - clip.bounds.width)
+        let x = min(max(0,clip.bounds.origin.x - delta),maxX)
+        guard x != clip.bounds.origin.x else { return }
+        clip.scroll(to:NSPoint(x:x,y:clip.bounds.origin.y))
+        reflectScrolledClipView(clip)
+    }
 }
 final class KeyboardCollectionView: NSCollectionView {
     var keyHandler: ((NSEvent)->Bool)?

@@ -47,6 +47,7 @@ struct GalleryView: View {
             }
             if loading && image == nil { ProgressView() }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .overlay(GalleryScrollCatcher { model.navigate($0) })
             // The marking bar floats over the content, so the photo starts below it.
             .padding(.top,ChromeMetrics.top)
             .padding([.horizontal,.bottom],ChromeMetrics.margin)
@@ -62,5 +63,28 @@ struct GalleryView: View {
                   rename:model.rename,trash:model.trashSelected)
             .frame(height:ChromeMetrics.filmstrip)
             .accessibilityLabel("胶片条")
+    }
+}
+
+/// Catches scrolling over the stage, which has nothing of its own to scroll, and
+/// steps through the photos with it. `GalleryScroll` decides what counts as a step.
+private struct GalleryScrollCatcher: NSViewRepresentable {
+    var step: (Int) -> Void
+    func makeNSView(context: Context) -> View { View() }
+    func updateNSView(_ view: View,context: Context) { view.step = step }
+    final class View: NSView {
+        var step: ((Int) -> Void)?
+        private var scroll = GalleryScroll()
+        override func scrollWheel(with event: NSEvent) {
+            let phase: GalleryScroll.Phase
+            if !event.momentumPhase.isEmpty { phase = .momentum }
+            else if event.phase.contains(.began) || event.phase.contains(.mayBegin) { phase = .began }
+            else if event.phase.contains(.ended) || event.phase.contains(.cancelled) { phase = .ended }
+            else if event.phase.contains(.changed) { phase = .changed }
+            else { phase = .none }
+            let direction = scroll.step(deltaX:event.scrollingDeltaX,deltaY:event.scrollingDeltaY,
+                                        precise:event.hasPreciseScrollingDeltas,phase:phase)
+            if direction != 0 { step?(direction) }
+        }
     }
 }

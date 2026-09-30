@@ -85,6 +85,20 @@ final class LibraryTests: XCTestCase {
         let after = try await service.image(for:assets[1],pixels:128)
         XCTAssertEqual(after.height,80)
     }
+    func testGalleryScrollStepsOncePerNotchAndOncePerGesture() {
+        var wheel = GalleryScroll()
+        XCTAssertEqual(wheel.step(deltaX:0,deltaY:-1,precise:false,phase:.none),1)
+        XCTAssertEqual(wheel.step(deltaX:0,deltaY:-3,precise:false,phase:.none),1)
+        XCTAssertEqual(wheel.step(deltaX:0,deltaY:2,precise:false,phase:.none),-1)
+        XCTAssertEqual(wheel.step(deltaX:0,deltaY:0,precise:false,phase:.none),0)
+        var pad = GalleryScroll()
+        XCTAssertEqual(pad.step(deltaX:0,deltaY:-10,precise:true,phase:.began),0)
+        XCTAssertEqual(pad.step(deltaX:0,deltaY:-20,precise:true,phase:.changed),1)
+        XCTAssertEqual(pad.step(deltaX:0,deltaY:-200,precise:true,phase:.changed),0,"a long swipe is still one photo")
+        XCTAssertEqual(pad.step(deltaX:0,deltaY:-80,precise:true,phase:.momentum),0)
+        XCTAssertEqual(pad.step(deltaX:0,deltaY:0,precise:true,phase:.ended),0)
+        XCTAssertEqual(pad.step(deltaX:30,deltaY:-5,precise:true,phase:.began),-1,"the dominant axis decides")
+    }
     func testPaginationAndTenThousandIndex() async throws {
         let base = try sandbox(); let photos = base.appendingPathComponent("photos")
         try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
