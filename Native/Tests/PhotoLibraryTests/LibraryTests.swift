@@ -64,6 +64,27 @@ final class LibraryTests: XCTestCase {
         let cached = try await fresh.image(for:asset,pixels:512)
         XCTAssertEqual(cached.width,image.width); XCTAssertEqual(cached.colorSpace?.name,image.colorSpace?.name)
     }
+    func testThumbnailConcurrentRequestsAndQueuedCancellationReleaseSlots() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let repository = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")); let root = try await repository.addRoot(photos)
+        var assets: [Asset] = []
+        for index in 0..<24 { let url = photos.appendingPathComponent("p\(index).jpg"); try fixture(url); assets.append(try PhotoIndexer.read(url,root:root)) }
+        // One slot, so every request but the first queues and a leaked slot would hang the next call.
+        let service = try ThumbnailService(directory:base.appendingPathComponent("cache"),decodeLimit:1)
+        let tasks = assets.map { asset in Task { try await service.image(for:asset,pixels:256) } }
+        for (index,task) in tasks.enumerated() where index % 2 == 1 { task.cancel() }
+        for (index,task) in tasks.enumerated() {
+            do {
+                let image = try await task.value
+                XCTAssertEqual(image.width,60); XCTAssertEqual(image.height,80)
+            } catch is CancellationError {
+                XCTAssertEqual(index % 2,1,"uncancelled request \(index) was cancelled")
+            }
+        }
+        let after = try await service.image(for:assets[1],pixels:128)
+        XCTAssertEqual(after.height,80)
+    }
     func testPaginationAndTenThousandIndex() async throws {
         let base = try sandbox(); let photos = base.appendingPathComponent("photos")
         try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
