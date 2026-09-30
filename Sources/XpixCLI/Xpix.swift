@@ -9,7 +9,7 @@ struct Common: ParsableArguments {
   func load() throws -> Configuration { try Configuration.load(path: config) }
 }
 struct Destination: ParsableArguments {
-  @Option(name: [.customShort("o"), .long], help: "输出 JPEG/PNG 路径；默认添加命令后缀") var output: String?
+  @Option(name: [.customShort("o"), .long], help: "输出 JPEG/PNG/WebP 路径；默认添加命令后缀") var output: String?
 }
 struct AdjustFlags: ParsableArguments {
   @Option(name: [.customShort("b"), .long], help: "亮度 (-100...100)") var brightness: Float = 0

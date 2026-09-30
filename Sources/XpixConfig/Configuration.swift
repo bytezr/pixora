@@ -93,7 +93,7 @@ public struct Configuration: Decodable {
   }
   public func validate() throws {
     guard (1...100).contains(output.quality),
-      ["auto", "jpeg", "jpg", "png"].contains(output.format),
+      ["auto", "jpeg", "jpg", "png", "webp"].contains(output.format),
       watermark.fontSize.isFinite, watermark.fontSize > 0, watermark.fontSize <= 1,
       watermark.opacity.isFinite, (0...1).contains(watermark.opacity), watermark.margin >= 0,
       Self.positions.contains(watermark.position),

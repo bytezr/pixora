@@ -128,7 +128,7 @@ public final class Pipeline {
     let format = configuration.output.format
     let ext =
       format == "auto"
-      ? (["jpg", "jpeg", "png"].contains(inputExtension) ? input.pathExtension : "jpg")
+      ? (["jpg", "jpeg", "png", "webp"].contains(inputExtension) ? input.pathExtension : "jpg")
       : (format == "jpeg" ? "jpg" : format)
     return input.deletingLastPathComponent().appendingPathComponent(
       input.deletingPathExtension().lastPathComponent + suffix
@@ -141,9 +141,10 @@ public final class Pipeline {
         != document.source.resolvingSymlinksInPath().standardizedFileURL
     else { throw XpixError("输出不能覆盖输入文件") }
     let ext = url.pathExtension.lowercased()
-    guard ["jpg", "jpeg", "png"].contains(ext) else { throw XpixError("输出扩展名必须是 jpg/jpeg/png") }
+    guard ["jpg", "jpeg", "png", "webp"].contains(ext) else { throw XpixError("输出扩展名必须是 jpg/jpeg/png/webp") }
     let configured = configuration.output.format
-    if configured != "auto" && ((configured == "png") != (ext == "png")) {
+    let family = ["jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp"]
+    if configured != "auto" && family[configured] != family[ext] {
       throw XpixError("输出扩展名与 output.format 冲突")
     }
     let bounds = document.image.extent.integral
@@ -161,6 +162,14 @@ public final class Pipeline {
         1, nil)
     else { throw XpixError("不能创建输出：\(url.path)") }
     var properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
+    if ext == "webp" {
+      let properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
+      try WebPEncoder.encode(cg, quality: configuration.output.quality, properties: properties).write(to: temp)
+      guard rename(temp.path, url.path) == 0 else {
+        throw XpixError("保存失败：\(String(cString: strerror(errno)))")
+      }
+      return
+    }
     properties[kCGImageDestinationLossyCompressionQuality as String] =
       Double(configuration.output.quality) / 100
     CGImageDestinationAddImage(destination, cg, properties as CFDictionary)

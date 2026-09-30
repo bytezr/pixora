@@ -17,7 +17,7 @@ public final class FolderAccess: @unchecked Sendable {
 
 /// Runs on its own executor. A failed/cancelled traversal never marks unseen files missing.
 public actor PhotoIndexer {
-    public static let extensions: Set<String> = ["jpg","jpeg","png","heic","heif","tif","tiff","dng","arw","cr2","cr3","nef","orf","rw2"]
+    public static let extensions: Set<String> = ["jpg","jpeg","png","webp","heic","heif","tif","tiff","dng","arw","cr2","cr3","nef","orf","rw2"]
     private let repository: PhotoRepository
     public init(repository: PhotoRepository) { self.repository = repository }
     public func scan(_ root: FolderRoot, progress: @Sendable (ScanProgress) async -> Void) async throws {

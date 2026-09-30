@@ -2,7 +2,7 @@
 
 # xpix — Swift 原生版
 
-仅支持 **macOS 12+**，使用 Swift Package Manager 构建。摄影后期 CLI：RAW/JPEG/PNG 输入、胶片模拟、裁剪、缩放、EXIF 模板水印和 JPEG/PNG 输出。Swift 源码在 `Sources/`；原 Go 实现已移除，只保留在 git 历史里。
+仅支持 **macOS 12+**，使用 Swift Package Manager 构建。摄影后期 CLI：RAW/JPEG/PNG 输入、胶片模拟、裁剪、缩放、EXIF 模板水印和 JPEG/PNG/WebP 输出。Swift 源码在 `Sources/`；原 Go 实现已移除，只保留在 git 历史里。
 
 ## 构建与运行
 
@@ -92,7 +92,7 @@ format = "auto"
 
 字体使用 Core Text 系统字体名称及系统字体回退，支持中文和 Emoji，不依赖某个用户目录里的字体文件。水印 CLI 的 position/opacity 默认值为保持旧行为仍优先于配置；通过 XpixCore 可以传入配置值。字号、颜色、边距、字体名直接来自配置。
 
-quality 为 1…100，实际参与 JPEG 编码。format 为 auto/jpeg/jpg/png：自动命名时决定扩展名；显式 `-o` 的扩展名必须与指定格式一致，否则报错。输出统一为带 sRGB 色彩信息的 8-bit JPEG/PNG；处理阶段保留浮点。输出保留便携 EXIF/TIFF/GPS/IPTC 信息，更新尺寸和方向，移除过期 maker-note 偏移和源色彩配置。GPS 不自动删除。
+quality 为 1…100，实际参与 JPEG 与 WebP 编码。format 为 auto/jpeg/jpg/png/webp：自动命名时决定扩展名；显式 `-o` 的扩展名必须与指定格式一致，否则报错。输出统一为带 sRGB 色彩信息的 8-bit JPEG/PNG/WebP（WebP 由 libwebp 编码，EXIF 与 ICC 写入对应的 RIFF 块）；处理阶段保留浮点。输出保留便携 EXIF/TIFF/GPS/IPTC 信息，更新尺寸和方向，移除过期 maker-note 偏移和源色彩配置。GPS 不自动删除。
 
 ## 模板
 
