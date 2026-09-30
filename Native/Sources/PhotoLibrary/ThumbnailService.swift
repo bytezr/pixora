@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import AppKit
 import CryptoKit
+import CoreImage
 import UniformTypeIdentifiers
 
 public protocol PhotoPreviewProvider: Sendable {
@@ -31,7 +32,8 @@ public actor ThumbnailService: PhotoPreviewProvider {
     public func image(for asset: Asset, pixels: Int) async throws -> CGImage {
         try Task.checkCancellation()
         let pixels = max(64,min(pixels,8192))
-        let stamp = "v2:\(asset.id):\(asset.modified):\(asset.size):\(pixels)"
+        // v3: large RAW previews are decoded from the sensor data, not the embedded JPEG.
+        let stamp = "v3:\(asset.id):\(asset.modified):\(asset.size):\(pixels)"
         let key = SHA256.hash(data:Data(stamp.utf8)).map { String(format:"%02x",$0) }.joined()
         if let hit = cache.object(forKey:key as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil) { return hit }
         try await acquire()
@@ -60,7 +62,13 @@ public actor ThumbnailService: PhotoPreviewProvider {
             options[kCGImageSourceCreateThumbnailFromImageAlways] = true
             image = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
         }
-        guard let image else { throw LibraryError.image("无法生成预览") }
+        guard var image else { throw LibraryError.image("无法生成预览") }
+        // The embedded preview is 1616 px on the Sony bodies tried, which looks soft
+        // at gallery size, so a larger request decodes the RAW itself.
+        if raw, pixels > max(image.width,image.height), let decoded = decodeRAW(asset.url,pixels:pixels,above:max(image.width,image.height)) {
+            try Task.checkCancellation()
+            image = decoded
+        }
         try Task.checkCancellation()
         let temporary = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("tmp")
         if let destination = CGImageDestinationCreateWithURL(temporary as CFURL,UTType.jpeg.identifier as CFString,1,nil) {
@@ -69,6 +77,47 @@ public actor ThumbnailService: PhotoPreviewProvider {
             try? FileManager.default.removeItem(at:temporary)
         }
         return (image,true)
+    }
+    private static let rawContext = CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB)!,.cacheIntermediates:false])
+    /// Apple's default rendering rather than the CLI's neutral one: a browsing
+    /// preview should look like the camera's JPEG it replaces, not like a flat
+    /// starting point for grading. Nil when the RAW is no larger than `above`, or
+    /// when decoding fails, so the caller keeps the embedded preview.
+    static func decodeRAW(_ url: URL,pixels: Int,above: Int) -> CGImage? {
+        guard let raw = CIRAWFilter(imageURL:url) else { return nil }
+        let native = max(raw.nativeSize.width,raw.nativeSize.height)
+        guard native > CGFloat(above) else { return nil }
+        raw.scaleFactor = Float(min(1,CGFloat(pixels) / native))
+        guard let output = raw.outputImage,
+              let decoded = rawContext.createCGImage(output,from:output.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.displayP3)!) else { return nil }
+        return trimBlackEdges(decoded)
+    }
+    /// Apple's decoder leaves a black band (about 20 px right, 14 px bottom at
+    /// 3504 px) on some Sony ILCE-7M4 files and not others, so it is measured per
+    /// image: an edge is trimmed only while every sampled pixel on it is black,
+    /// the band found is capped at 2% of that side, and its fringe goes with it.
+    static func trimBlackEdges(_ image: CGImage) -> CGImage {
+        let width = image.width,height = image.height
+        guard width > 2,height > 2,let space = CGColorSpace(name:CGColorSpace.sRGB),
+              let context = CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:width * 4,space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue),
+              let pixels = context.data?.assumingMemoryBound(to:UInt8.self) else { return image }
+        context.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+        // Rows here run top to bottom: CGContext memory starts at the image's top row.
+        func black(_ x: Int,_ y: Int) -> Bool { let p = (y * width + x) * 4; return Int(pixels[p]) + Int(pixels[p+1]) + Int(pixels[p+2]) < 12 }
+        func column(_ x: Int) -> Bool { stride(from:0,to:height,by:3).allSatisfy { black(x,$0) } }
+        func row(_ y: Int) -> Bool { stride(from:0,to:width,by:3).allSatisfy { black($0,y) } }
+        let maxX = width / 50,maxY = height / 50
+        var left = 0,right = 0,top = 0,bottom = 0
+        while left < maxX && column(left) { left += 1 }
+        while right < maxX && column(width - 1 - right) { right += 1 }
+        while top < maxY && row(top) { top += 1 }
+        while bottom < maxY && row(height - 1 - bottom) { bottom += 1 }
+        guard left + right + top + bottom > 0 else { return image }
+        // Next to the band the demosaic leaves a colour fringe (green, ~5 px beside
+        // a 20 px band) that is not black, so a third of the band goes with it.
+        func fringe(_ band: Int) -> Int { band == 0 ? 0 : band + (band + 2) / 3 }
+        left = fringe(left); right = fringe(right); top = fringe(top); bottom = fringe(bottom)
+        return image.cropping(to:CGRect(x:left,y:top,width:width - left - right,height:height - top - bottom)) ?? image
     }
     private func acquire() async throws {
         if decoding < decodeLimit { decoding += 1; return }

@@ -24,9 +24,15 @@ struct GalleryView: View {
     }
     /// 4096 px is what the preview sheet asks for, so both share one cache entry
     /// per photo instead of filling the disk with two sizes of the same image.
+    /// A RAW at that size is decoded from the sensor data (~300 ms), so the grid's
+    /// cached thumbnail goes up first: stepping through photos must not leave the
+    /// previous one on stage while the next decodes.
     private func load() async {
         guard let asset = current else { image = nil; failure = nil; return }
         loading = true; failure = nil
+        if let quick = try? await model.thumbnails.image(for:asset,pixels:512), !Task.isCancelled {
+            image = NSImage(cgImage:quick,size:NSSize(width:quick.width,height:quick.height))
+        }
         do {
             let cg = try await model.thumbnails.image(for:asset,pixels:4096)
             if !Task.isCancelled { image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }

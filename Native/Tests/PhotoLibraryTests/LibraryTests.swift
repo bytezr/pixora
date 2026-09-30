@@ -518,6 +518,26 @@ final class LibraryTests: XCTestCase {
         context.fill(CGRect(x:0,y:0,width:size,height:size))
         return context.makeImage()!
     }
+    func testRAWPreviewTrimsOnlyFullyBlackEdgesWithinTwoPercent() throws {
+        func frame(_ paint: (CGContext) -> Void) -> CGImage {
+            let context = CGContext(data:nil,width:1000,height:600,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.setFillColor(gray:0.5,alpha:1); context.fill(CGRect(x:0,y:0,width:1000,height:600))
+            context.setFillColor(gray:0,alpha:1); paint(context)
+            return context.makeImage()!
+        }
+        // The decoder's band, right and bottom (CGContext's y runs up from the bottom),
+        // plus a third of its width for the colour fringe beside it.
+        let banded = ThumbnailService.trimBlackEdges(frame { $0.fill(CGRect(x:980,y:0,width:20,height:600)); $0.fill(CGRect(x:0,y:0,width:1000,height:10)) })
+        XCTAssertEqual(banded.width,973); XCTAssertEqual(banded.height,586)
+        // A black night sky is capped at 2% a side (plus fringe), not cropped away.
+        let black = ThumbnailService.trimBlackEdges(frame { $0.fill(CGRect(x:0,y:0,width:1000,height:600)) })
+        XCTAssertEqual(black.width,946); XCTAssertEqual(black.height,568)
+        // Dark but not black, or black along only part of the edge, is picture.
+        let dark = frame { $0.setFillColor(gray:0.04,alpha:1); $0.fill(CGRect(x:980,y:0,width:20,height:600)) }
+        XCTAssertEqual(ThumbnailService.trimBlackEdges(dark).width,1000)
+        let partial = frame { $0.fill(CGRect(x:0,y:0,width:20,height:300)) }
+        XCTAssertEqual(ThumbnailService.trimBlackEdges(partial).width,1000)
+    }
     func testHistogramCountsChannelsLumaClippingAndPeak() throws {
         let grey = try HistogramService.count(try solid([0.5,0.5,0.5]))
         XCTAssertEqual(grey.counted,1600)

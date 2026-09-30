@@ -100,7 +100,7 @@ private struct InspectorTile: View {
     var body: some View {
         VStack(spacing:6) {
             ZStack {
-                if let image { ZoomableImage(image:image,sync:zoom,focus:focus,menu:menu) }
+                if let image { ZoomableImage(image:image,identity:asset.id,sync:zoom,focus:focus,menu:menu) }
                 else if let failure {
                     ContentUnavailableView("无法预览",systemImage:"photo.badge.exclamationmark",description:Text(failure))
                 } else { ProgressView() }
@@ -113,6 +113,10 @@ private struct InspectorTile: View {
         }
         .task(id:asset.id) {
             image = nil; failure = nil
+            // The cached grid thumbnail first; a large RAW preview takes ~300 ms to decode.
+            if let quick = try? await service.image(for:asset,pixels:512), !Task.isCancelled {
+                image = NSImage(cgImage:quick,size:NSSize(width:quick.width,height:quick.height))
+            }
             do {
                 let cg = try await service.image(for:asset,pixels:4096)
                 if !Task.isCancelled { image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }
@@ -154,6 +158,8 @@ private struct InspectorTile: View {
 /// to scroll a photo that has nowhere to scroll until it is zoomed in.
 struct ZoomableImage: NSViewRepresentable {
     let image: NSImage
+    /// Which photo this is: a sharper image of the same photo keeps the zoom.
+    let identity: String
     var sync: ZoomSync
     var focus: () -> Void
     var menu: () -> NSMenu
@@ -166,7 +172,7 @@ struct ZoomableImage: NSViewRepresentable {
     func updateNSView(_ view: ZoomScrollView,context: Context) {
         view.focusHandler = focus
         view.menuHandler = menu
-        view.display(image)
+        view.display(image,identity:identity)
     }
 }
 
@@ -193,6 +199,7 @@ final class ZoomScrollView: NSScrollView {
     private var applying = false
     private let picture = NSImageView()
     private var lastViewport = NSSize.zero
+    private var identity: String?
     private var drag: (mouse: NSPoint,bounds: NSPoint)?
     override init(frame: NSRect) {
         super.init(frame:frame)
@@ -214,9 +221,13 @@ final class ZoomScrollView: NSScrollView {
         documentView = picture
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }
-    func display(_ image: NSImage) {
+    /// The thumbnail is shown first and replaced by the full preview of the same
+    /// photo once it decodes; resetting then would undo a zoom made in between.
+    func display(_ image: NSImage,identity: String) {
         guard picture.image !== image else { return }
         picture.image = image
+        guard identity != self.identity else { return }
+        self.identity = identity
         magnification = 1; lastViewport = .zero; needsLayout = true
     }
     /// The document view is the viewport, and magnification does the rest.
