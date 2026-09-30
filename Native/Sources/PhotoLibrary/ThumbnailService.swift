@@ -13,30 +13,37 @@ public protocol PhotoPreviewProvider: Sendable {
 /// takes ~110 ms); unbounded, a fast scroll would hold dozens of decodes in memory
 /// at once. Throughput kept scaling up to 8 decodes on a 10-core machine, so the
 /// default leaves two cores for the UI. Callers cancel obsolete cell requests, and
-/// a cancelled request leaves the queue before it decodes.
+/// a cancelled request leaves the queue before it decodes. An `urgent` request —
+/// the photo someone just opened — queues ahead of the grid: behind a folder of
+/// 33 MP JPEGs still filling in, the viewer waited 1.5 s on a black screen.
 public actor ThumbnailService: PhotoPreviewProvider {
-    private let cache = NSCache<NSString, NSImage>()
+    /// NSCache is thread-safe, which is what lets `cachedImage` answer without
+    /// the actor hop — so a view can draw its first frame with the photo.
+    private final class MemoryCache: @unchecked Sendable { let storage = NSCache<NSString, NSImage>() }
+    private nonisolated let memory = MemoryCache()
+    private var cache: NSCache<NSString, NSImage> { memory.storage }
     private let directory: URL
     private let diskBudget: Int = 2 * 1024 * 1024 * 1024
     private let decodeLimit: Int
     private var decoding = 0
-    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+    private var waiters: [(id: UUID, urgent: Bool, continuation: CheckedContinuation<Void, Error>)] = []
     private var writes = 0
     public init(directory: URL, decodeLimit: Int = max(2,ProcessInfo.processInfo.activeProcessorCount - 2)) throws {
         self.directory = directory
         self.decodeLimit = max(1,decodeLimit)
         try FileManager.default.createDirectory(at: directory,withIntermediateDirectories:true)
-        cache.totalCostLimit = 192 * 1024 * 1024
+        memory.storage.totalCostLimit = 192 * 1024 * 1024
         try Self.trim(directory: directory, budget: diskBudget)
     }
     public func image(for asset: Asset, pixels: Int) async throws -> CGImage {
+        try await image(for:asset,pixels:pixels,urgent:false)
+    }
+    public func image(for asset: Asset, pixels: Int, urgent: Bool) async throws -> CGImage {
         try Task.checkCancellation()
-        let pixels = max(64,min(pixels,8192))
-        // v3: large RAW previews are decoded from the sensor data, not the embedded JPEG.
-        let stamp = "v3:\(asset.id):\(asset.modified):\(asset.size):\(pixels)"
-        let key = SHA256.hash(data:Data(stamp.utf8)).map { String(format:"%02x",$0) }.joined()
+        let pixels = Self.clamp(pixels)
+        let key = Self.key(asset,pixels:pixels)
         if let hit = cache.object(forKey:key as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil) { return hit }
-        try await acquire()
+        try await acquire(urgent:urgent)
         defer { release() }
         try Task.checkCancellation()
         let disk = directory.appendingPathComponent(key).appendingPathExtension("jpg")
@@ -119,13 +126,26 @@ public actor ThumbnailService: PhotoPreviewProvider {
         left = fringe(left); right = fringe(right); top = fringe(top); bottom = fringe(bottom)
         return image.cropping(to:CGRect(x:left,y:top,width:width - left - right,height:height - top - bottom)) ?? image
     }
-    private func acquire() async throws {
+    /// The memory cache only, synchronously; nil means ask `image(for:)`.
+    public nonisolated func cachedImage(for asset: Asset, pixels: Int) -> CGImage? {
+        memory.storage.object(forKey:Self.key(asset,pixels:Self.clamp(pixels)) as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+    }
+    private static func clamp(_ pixels: Int) -> Int { max(64,min(pixels,8192)) }
+    private static func key(_ asset: Asset,pixels: Int) -> String {
+        // v3: large RAW previews are decoded from the sensor data, not the embedded JPEG.
+        let stamp = "v3:\(asset.id):\(asset.modified):\(asset.size):\(pixels)"
+        return SHA256.hash(data:Data(stamp.utf8)).map { String(format:"%02x",$0) }.joined()
+    }
+    private func acquire(urgent: Bool) async throws {
         if decoding < decodeLimit { decoding += 1; return }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 // Cancelled before it could queue: the handler's hop may already have run.
-                if Task.isCancelled { continuation.resume(throwing:CancellationError()) } else { waiters.append((id,continuation)) }
+                if Task.isCancelled { continuation.resume(throwing:CancellationError()); return }
+                // Urgent requests keep their own order, ahead of every ordinary one.
+                let index = urgent ? (waiters.firstIndex { !$0.urgent } ?? waiters.endIndex) : waiters.endIndex
+                waiters.insert((id,urgent,continuation),at:index)
             }
         } onCancel: {
             Task { await self.dropWaiter(id) }

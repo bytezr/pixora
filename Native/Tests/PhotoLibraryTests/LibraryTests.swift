@@ -99,6 +99,32 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(pad.step(deltaX:0,deltaY:0,precise:true,phase:.ended),0)
         XCTAssertEqual(pad.step(deltaX:30,deltaY:-5,precise:true,phase:.began),-1,"the dominant axis decides")
     }
+    func testUrgentThumbnailRequestsQueueAheadOfTheGrid() async throws {
+        let base = try sandbox(); let photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        // Large enough that each decode takes a while; every size is its own cache entry.
+        let url = photos.appendingPathComponent("large.jpg")
+        let context = CGContext(data:nil,width:4000,height:3000,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        // Noise: a flat image decodes too fast for anything to queue.
+        let bytes = context.data!.assumingMemoryBound(to:UInt32.self)
+        var seed: UInt32 = 1
+        for index in 0..<(context.bytesPerRow / 4 * 3000) { seed = seed &* 1664525 &+ 1013904223; bytes[index] = seed }
+        let destination = CGImageDestinationCreateWithURL(url as CFURL,UTType.jpeg.identifier as CFString,1,nil)!
+        CGImageDestinationAddImage(destination,context.makeImage()!,nil); XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let repository = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")); let root = try await repository.addRoot(photos)
+        let asset = try PhotoIndexer.read(url,root:root)
+        let service = try ThumbnailService(directory:base.appendingPathComponent("cache"),decodeLimit:1)
+        XCTAssertNil(service.cachedImage(for:asset,pixels:400))
+        let order = OrderLog()
+        let grid = (0..<8).map { n in Task { _ = try await service.image(for:asset,pixels:300 + n); await order.add("grid\(n)") } }
+        try await Task.sleep(nanoseconds:30_000_000)
+        let opened = try await service.image(for:asset,pixels:400,urgent:true); await order.add("urgent")
+        for task in grid { _ = try await task.value }
+        let finished = await order.names
+        // At most the decode holding the slot, and one that took a freed slot before the urgent request queued, finish ahead of it.
+        XCTAssertLessThanOrEqual(finished.firstIndex(of:"urgent")!,2,"\(finished)")
+        XCTAssertEqual(service.cachedImage(for:asset,pixels:400)?.width,opened.width)
+    }
     func testPaginationAndTenThousandIndex() async throws {
         let base = try sandbox(); let photos = base.appendingPathComponent("photos")
         try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
@@ -598,4 +624,8 @@ struct StubPreviewProvider: PhotoPreviewProvider {
     func image(for asset: Asset,pixels: Int) async throws -> CGImage {
         await counter.bump(); return source
     }
+}
+private actor OrderLog {
+    var names: [String] = []
+    func add(_ name: String) { names.append(name) }
 }

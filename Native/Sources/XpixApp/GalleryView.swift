@@ -30,11 +30,15 @@ struct GalleryView: View {
     private func load() async {
         guard let asset = current else { image = nil; failure = nil; return }
         loading = true; failure = nil
-        if let quick = try? await model.thumbnails.image(for:asset,pixels:512), !Task.isCancelled {
+        // From memory before the first await, so the stage never shows the photo
+        // stepped away from; otherwise the one queued ahead of the grid.
+        if let hit = model.thumbnails.cachedImage(for:asset,pixels:4096) ?? model.thumbnails.cachedImage(for:asset,pixels:512) {
+            image = NSImage(cgImage:hit,size:NSSize(width:hit.width,height:hit.height))
+        } else if let quick = try? await model.thumbnails.image(for:asset,pixels:512,urgent:true), !Task.isCancelled {
             image = NSImage(cgImage:quick,size:NSSize(width:quick.width,height:quick.height))
         }
         do {
-            let cg = try await model.thumbnails.image(for:asset,pixels:4096)
+            let cg = try await model.thumbnails.image(for:asset,pixels:4096,urgent:true)
             if !Task.isCancelled { image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }
         } catch {
             if !Task.isCancelled { image = nil; failure = error.localizedDescription }

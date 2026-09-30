@@ -100,7 +100,9 @@ private struct InspectorTile: View {
     var body: some View {
         VStack(spacing:6) {
             ZStack {
-                if let image { ZoomableImage(image:image,identity:asset.id,sync:zoom,focus:focus,menu:menu) }
+                // The grid's thumbnail straight from memory until the task's own image
+                // arrives, so opening a photo never draws a frame of black.
+                if let image = image ?? cachedThumbnail { ZoomableImage(image:image,identity:asset.id,sync:zoom,focus:focus,menu:menu) }
                 else if let failure {
                     ContentUnavailableView("无法预览",systemImage:"photo.badge.exclamationmark",description:Text(failure))
                 } else { ProgressView() }
@@ -113,18 +115,21 @@ private struct InspectorTile: View {
         }
         .task(id:asset.id) {
             image = nil; failure = nil
-            // The cached grid thumbnail first; a large RAW preview takes ~300 ms to decode.
-            if let quick = try? await service.image(for:asset,pixels:512), !Task.isCancelled {
+            // The cached grid thumbnail first; a large preview takes 230–300 ms to decode.
+            if let quick = try? await service.image(for:asset,pixels:512,urgent:true), !Task.isCancelled {
                 image = NSImage(cgImage:quick,size:NSSize(width:quick.width,height:quick.height))
             }
             do {
-                let cg = try await service.image(for:asset,pixels:4096)
+                let cg = try await service.image(for:asset,pixels:4096,urgent:true)
                 if !Task.isCancelled { image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
         }
         .accessibilityLabel(asset.name)
+    }
+    private var cachedThumbnail: NSImage? {
+        (service.cachedImage(for:asset,pixels:4096) ?? service.cachedImage(for:asset,pixels:512)).map { NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height)) }
     }
     private var caption: some View {
         HStack(spacing:6) {
