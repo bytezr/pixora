@@ -225,7 +225,7 @@ struct ExportDrawer: View {
             settingsColumn
         }
         .background(ContentCanvas.color)
-        .onExitCommand { model.closeExport() }
+        .background(EscapeToClose { model.closeExport() })
         .task {
             (model.exportSettings,model.exportOutput) = model.exportConfiguration()
             model.loadWatermarkTemplates()
@@ -871,5 +871,39 @@ private extension Color {
             | (Int((srgb.greenComponent * 255).rounded()) << 8)
             | Int((srgb.blueComponent * 255).rounded())
         return String(format:"#%06X",value)
+    }
+}
+
+/// Esc leaves the drawer wherever the keyboard focus is. `.onExitCommand` only
+/// fired with focus inside the drawer, and opening it leaves focus on the grid it
+/// slid off screen, or in the sidebar, so Esc did nothing. The key is left alone
+/// while a sheet is up (it dismisses the sheet), while an input method is
+/// composing (it cancels the composition), and in any other window.
+private struct EscapeToClose: NSViewRepresentable {
+    var close: () -> Void
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+    func updateNSView(_ view: Monitor,context: Context) { view.close = close }
+    static func dismantleNSView(_ view: Monitor,coordinator: ()) { view.stop() }
+    final class Monitor: NSView {
+        var close: (() -> Void)?
+        private var token: Any?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            token = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+                guard let self,let window = self.window,event.window === window,event.keyCode == 53,
+                      window.attachedSheet == nil,
+                      event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,
+                      (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
+                self.close?()
+                return nil
+            }
+        }
+        func stop() {
+            if let token { NSEvent.removeMonitor(token) }
+            token = nil
+        }
     }
 }
