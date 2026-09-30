@@ -22,11 +22,13 @@ public actor PhotoFileOperations {
             throw error
         }
     }
-    public func trash(_ asset: Asset) throws {
+    public func trash(_ asset: Asset) async throws {
         var coordinationError: NSError?; var operationError: Error?
         NSFileCoordinator().coordinate(writingItemAt:asset.url,options:.forDeleting,error:&coordinationError) { url in
             do { try FileManager.default.trashItem(at:url,resultingItemURL:nil) } catch { operationError = error }
         }
         if let error = coordinationError ?? operationError as NSError? { throw error }
+        // Only once the file is really gone; a failed trash leaves the row alone.
+        try await repository.removeAssets(ids:[asset.id])
     }
 }

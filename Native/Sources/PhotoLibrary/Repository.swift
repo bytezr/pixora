@@ -106,6 +106,16 @@ public actor PhotoRepository {
     public func relocate(id: String, to asset: Asset) throws {
         try execute("UPDATE assets SET root_id=?,identity=?,path=?,filename=?,modified=?,capture_time=?,metadata=?,parent_path=?,missing=0 WHERE id=?", [asset.rootID,asset.identity,asset.path,asset.name,asset.modified,asset.metadata.captureTime,try encoder.encode(asset),asset.url.deletingLastPathComponent().path,id])
     }
+    /// A file sent to the Trash has left the library; it is not a missing file
+    /// waiting to come back, so its row goes, and its tags with it (cascade).
+    public func removeAssets(ids: [String]) throws {
+        guard !ids.isEmpty else { return }
+        try execute("BEGIN IMMEDIATE")
+        do {
+            for id in ids { try execute("DELETE FROM assets WHERE id=?", [id]) }
+            try execute("COMMIT")
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
     public func finishScan(rootID: String, token: String) throws { try execute("UPDATE assets SET missing=1 WHERE root_id=? AND scan_token<>?", [rootID,token]) }
     public func mark(ids: Set<String>, rating: Int? = nil, flag: Int? = nil, label: Int? = nil) throws {
         var assignments: [String] = []; var values: [Any] = []

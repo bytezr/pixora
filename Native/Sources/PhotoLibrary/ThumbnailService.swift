@@ -142,6 +142,18 @@ public actor ThumbnailService: PhotoPreviewProvider {
     public nonisolated func cachedImage(for asset: Asset, pixels: Int) -> CGImage? {
         memory.storage.object(forKey:Self.key(asset,pixels:Self.clamp(pixels)) as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil)
     }
+    /// Every size the app asks for, so a deleted photo's images can be found again.
+    public static let requestedSizes = [512,embeddedPreviewLimit,4096]
+    /// Drops a photo's images from memory and disk, for a file that has left the
+    /// library: its cache files would otherwise sit there until the size budget
+    /// happened to trim them.
+    public func evict(_ asset: Asset,sizes: [Int] = ThumbnailService.requestedSizes) {
+        for pixels in sizes {
+            let key = Self.key(asset,pixels:Self.clamp(pixels))
+            cache.removeObject(forKey:key as NSString)
+            try? FileManager.default.removeItem(at:directory.appendingPathComponent(key).appendingPathExtension("jpg"))
+        }
+    }
     private static func clamp(_ pixels: Int) -> Int { max(64,min(pixels,8192)) }
     private static func key(_ asset: Asset,pixels: Int) -> String {
         // v3: large RAW previews are decoded from the sensor data, not the embedded JPEG.

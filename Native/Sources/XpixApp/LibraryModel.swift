@@ -560,9 +560,22 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     func trashSelected() {
         guard !scanning && !operating else { return }
         let items = selected; guard !items.isEmpty else { return }
-        let alert = NSAlert(); alert.messageText = "将 \(items.count) 个原文件移到废纸篓？"; alert.informativeText = "这是文件操作；评分和标记仍保留在索引中。"; alert.addButton(withTitle:"移到废纸篓"); alert.addButton(withTitle:"取消")
+        let alert = NSAlert(); alert.messageText = "将 \(items.count) 个原文件移到废纸篓？"; alert.informativeText = "照片会从资料库中移除，评分、标记和缓存的预览一并删除。可以从废纸篓放回原处后重新扫描，但标记不会恢复。"; alert.addButton(withTitle:"移到废纸篓"); alert.addButton(withTitle:"取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        performFileOperation { for asset in items { try await self.fileOperations.trash(asset) } }
+        performFileOperation {
+            // One at a time, so a failure part-way leaves the ones already trashed
+            // off screen and out of the index, and the rest untouched.
+            for asset in items {
+                try await self.fileOperations.trash(asset)
+                await self.thumbnails.evict(asset)
+                self.assets.removeAll { $0.id == asset.id }
+                self.selection.remove(asset.id)
+                let wasInspecting = !self.inspecting.isEmpty
+                self.inspecting.removeAll { $0.id == asset.id }
+                if wasInspecting && self.inspecting.isEmpty { self.closeInspector() }
+                self.total = max(0,self.total - 1)
+            }
+        }
     }
     private func performFileOperation(_ operation: @escaping () async throws -> Void) {
         guard !scanning && !operating else { return }
