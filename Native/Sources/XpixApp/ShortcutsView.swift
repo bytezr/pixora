@@ -32,6 +32,7 @@ struct ShortcutsView: View {
         ]),
         ("画廊",[
             Shortcut(keys:"滚轮 / 触控板",action:"在大图上切换上一张 / 下一张"),
+            Shortcut(keys:"双击大图",action:"编辑这张照片"),
         ]),
         ("编辑与导出",[
             Shortcut(keys:"⌘E",action:"编辑所选照片"),

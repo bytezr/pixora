@@ -64,7 +64,7 @@ struct GalleryView: View {
             }
             if loading && base == nil { ProgressView() }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .overlay(GalleryScrollCatcher { model.navigate($0) })
+            .overlay(GalleryScrollCatcher(step:{ model.navigate($0) },open:{ if let current { model.edit(current) } }))
             // The marking bar floats over the content, so the photo starts below it.
             .padding(.top,ChromeMetrics.top)
             .padding([.horizontal,.bottom],ChromeMetrics.margin)
@@ -85,13 +85,20 @@ struct GalleryView: View {
 
 /// Catches scrolling over the stage, which has nothing of its own to scroll, and
 /// steps through the photos with it. `GalleryScroll` decides what counts as a step.
+/// Lying over the stage it also gets the stage's clicks: a double-click edits the
+/// photo, as it does in the inspector.
 private struct GalleryScrollCatcher: NSViewRepresentable {
     var step: (Int) -> Void
+    var open: () -> Void
     func makeNSView(context: Context) -> View { View() }
-    func updateNSView(_ view: View,context: Context) { view.step = step }
+    func updateNSView(_ view: View,context: Context) { view.step = step; view.open = open }
     final class View: NSView {
         var step: ((Int) -> Void)?
+        var open: (() -> Void)?
         private var scroll = GalleryScroll()
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 { open?() } else { super.mouseDown(with:event) }
+        }
         override func scrollWheel(with event: NSEvent) {
             let phase: GalleryScroll.Phase
             if !event.momentumPhase.isEmpty { phase = .momentum }

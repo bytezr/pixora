@@ -48,7 +48,7 @@ struct InspectorView: View {
                       selected:!alone && asset.id == focused?.id,
                       focus:{ model.inspectorFocus = asset.id },
                       menu:{ menu(for:asset) },
-                      open:{ model.editFromInspector(asset) },
+                      open:{ model.edit(asset) },
                       // Stepping only happens with one photo up; a comparison has no neighbours.
                       loaded:{ if alone { model.prefetchNeighbours(of:asset) } })
     }

@@ -374,9 +374,10 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         inspecting = []; inspectorFocus = nil
         inspectorWindow.close()
     }
-    /// A double-click in the inspector: it closes, and that photo, alone, goes
-    /// into the edit drawer.
-    func editFromInspector(_ asset: Asset) {
+    /// A double-click on a photo shown large — the inspector's or the gallery's:
+    /// the inspector closes if it is up, and that photo, alone, goes into the
+    /// edit drawer.
+    func edit(_ asset: Asset) {
         closeInspector()
         selection = [asset.id]
         beginEdit()
