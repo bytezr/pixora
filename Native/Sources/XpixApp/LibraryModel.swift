@@ -274,6 +274,19 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             catch { self.error = error.localizedDescription }
         }
     }
+    @ObservationIgnored private var prefetch: Task<Void,Never>?
+    /// Decodes the large preview of the photos either side of the one on screen,
+    /// once it is up, so stepping to either shows it sharp from the first frame
+    /// instead of sharpening in front of you. Moving on cancels what is still queued.
+    func prefetchNeighbours(of asset: Asset) {
+        prefetch?.cancel()
+        guard let index = assets.firstIndex(where: { $0.id == asset.id }) else { return }
+        let neighbours = [index + 1,index - 1].filter { assets.indices.contains($0) }.map { assets[$0] }
+        let service = thumbnails
+        prefetch = Task {
+            for neighbour in neighbours { _ = try? await service.image(for:neighbour,pixels:4096,urgent:true) }
+        }
+    }
     func navigate(_ delta: Int) {
         guard !assets.isEmpty else { return }
         let anchor = inspecting.first?.id ?? selected.first?.id

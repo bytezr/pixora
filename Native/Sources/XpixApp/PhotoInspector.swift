@@ -47,7 +47,9 @@ struct InspectorView: View {
                       // carries no selection ring.
                       selected:!alone && asset.id == focused?.id,
                       focus:{ model.inspectorFocus = asset.id },
-                      menu:{ menu(for:asset) })
+                      menu:{ menu(for:asset) },
+                      // Stepping only happens with one photo up; a comparison has no neighbours.
+                      loaded:{ if alone { model.prefetchNeighbours(of:asset) } })
     }
     /// Built in AppKit because the photo is an `NSScrollView`: a SwiftUI context
     /// menu would never see the right button. `ActionMenuItem` is the grid's.
@@ -95,6 +97,8 @@ private struct InspectorTile: View {
     let selected: Bool
     var focus: () -> Void
     var menu: () -> NSMenu
+    /// Called once the large preview is up.
+    var loaded: () -> Void = {}
     @State private var image: NSImage?
     @State private var failure: String?
     var body: some View {
@@ -115,15 +119,13 @@ private struct InspectorTile: View {
         }
         .task(id:asset.id) {
             image = nil; failure = nil
-            // The cached grid thumbnail first; a large preview takes 230–300 ms to decode.
-            if let quick = try? await service.image(for:asset,pixels:512,urgent:true), !Task.isCancelled {
-                image = NSImage(cgImage:quick,size:NSSize(width:quick.width,height:quick.height))
-            }
+            var shown = false
             do {
-                let cg = try await service.image(for:asset,pixels:4096,urgent:true)
-                if !Task.isCancelled { image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }
+                // A large preview takes 230–300 ms to decode; the stages cover it.
+                try await showProgressively(asset,service:service) { next,_ in image = next; shown = true }
+                if !Task.isCancelled { loaded() }
             } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
+                if !Task.isCancelled && !shown { failure = error.localizedDescription }
             }
         }
         .accessibilityLabel(asset.name)
@@ -216,6 +218,7 @@ final class ZoomScrollView: NSScrollView {
         // did nothing at all, which reads as broken rather than as a limit.
         minMagnification = 0.5; maxMagnification = 12
         picture.imageScaling = .scaleProportionallyUpOrDown
+        picture.wantsLayer = true
         // The clip view has to be in place before the document it centres. A fresh
         // one does not inherit the scroll view's transparency — it draws its own
         // background, which is white — so it is turned off on the clip view itself.
@@ -231,7 +234,12 @@ final class ZoomScrollView: NSScrollView {
     func display(_ image: NSImage,identity: String) {
         guard picture.image !== image else { return }
         picture.image = image
-        guard identity != self.identity else { return }
+        guard identity != self.identity else {
+            // A cross-fade rather than a cut, so sharpening does not read as a jump.
+            let fade = CATransition(); fade.type = .fade; fade.duration = 0.25
+            picture.layer?.add(fade,forKey:"sharpen")
+            return
+        }
         self.identity = identity
         magnification = 1; lastViewport = .zero; needsLayout = true
     }

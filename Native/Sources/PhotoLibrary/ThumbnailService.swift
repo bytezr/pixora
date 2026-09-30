@@ -32,7 +32,9 @@ public actor ThumbnailService: PhotoPreviewProvider {
         self.directory = directory
         self.decodeLimit = max(1,decodeLimit)
         try FileManager.default.createDirectory(at: directory,withIntermediateDirectories:true)
-        memory.storage.totalCostLimit = 192 * 1024 * 1024
+        // A 4096 px preview is 33–45 MB; this holds the one on screen and the
+        // neighbours prefetched either side of it, next to the grid's thumbnails.
+        memory.storage.totalCostLimit = 320 * 1024 * 1024
         try Self.trim(directory: directory, budget: diskBudget)
     }
     public func image(for asset: Asset, pixels: Int) async throws -> CGImage {
@@ -63,7 +65,7 @@ public actor ThumbnailService: PhotoPreviewProvider {
         var options: [CFString:Any] = [kCGImageSourceThumbnailMaxPixelSize:pixels,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true,kCGImageSourceCreateThumbnailFromImageIfAbsent:false]
         // First ask for the embedded preview. ImageIO keeps its ICC color space.
         var image = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
-        let raw = ["dng","arw","cr2","cr3","nef","orf","rw2"].contains(asset.url.pathExtension.lowercased())
+        let raw = rawExtensions.contains(asset.url.pathExtension.lowercased())
         if image == nil || (!raw && max(image!.width,image!.height) < min(pixels,max(asset.metadata.width,asset.metadata.height))) {
             guard !raw else { throw LibraryError.image("此 RAW 没有可用内嵌预览；完整 RAW 解码暂未用于浏览") }
             options[kCGImageSourceCreateThumbnailFromImageAlways] = true
@@ -72,7 +74,7 @@ public actor ThumbnailService: PhotoPreviewProvider {
         guard var image else { throw LibraryError.image("无法生成预览") }
         // The embedded preview is 1616 px on the Sony bodies tried, which looks soft
         // at gallery size, so a larger request decodes the RAW itself.
-        if raw, pixels > max(image.width,image.height), let decoded = decodeRAW(asset.url,pixels:pixels,above:max(image.width,image.height)) {
+        if raw, pixels > embeddedPreviewLimit, pixels > max(image.width,image.height), let decoded = decodeRAW(asset.url,pixels:pixels,above:max(image.width,image.height)) {
             try Task.checkCancellation()
             image = decoded
         }
@@ -125,6 +127,16 @@ public actor ThumbnailService: PhotoPreviewProvider {
         func fringe(_ band: Int) -> Int { band == 0 ? 0 : band + (band + 2) / 3 }
         left = fringe(left); right = fringe(right); top = fringe(top); bottom = fringe(bottom)
         return image.cropping(to:CGRect(x:left,y:top,width:width - left - right,height:height - top - bottom)) ?? image
+    }
+    /// Requests up to this size are served by a RAW's embedded preview; only a
+    /// larger one decodes the sensor data.
+    public static let embeddedPreviewLimit = 2048
+    public static let rawExtensions: Set<String> = ["dng","arw","cr2","cr3","nef","orf","rw2"]
+    /// The sizes to put up in turn while the large preview decodes, smallest first:
+    /// the grid's thumbnail, then for a RAW its embedded preview (~16 ms), so what
+    /// is on screen is never much softer than what replaces it.
+    public nonisolated static func previewStages(for asset: Asset,final: Int = 4096) -> [Int] {
+        rawExtensions.contains(asset.url.pathExtension.lowercased()) ? [512,embeddedPreviewLimit,final] : [512,final]
     }
     /// The memory cache only, synchronously; nil means ask `image(for:)`.
     public nonisolated func cachedImage(for asset: Asset, pixels: Int) -> CGImage? {

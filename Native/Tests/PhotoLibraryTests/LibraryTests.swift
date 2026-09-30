@@ -544,6 +544,14 @@ final class LibraryTests: XCTestCase {
         context.fill(CGRect(x:0,y:0,width:size,height:size))
         return context.makeImage()!
     }
+    func testPreviewStagesPutARAWsEmbeddedPreviewBetweenThumbnailAndFullDecode() throws {
+        let root = FolderRoot(id:"root",path:"/photos",bookmark:Data())
+        func asset(_ name: String) -> Asset { Asset(id:name,rootID:root.id,identity:name,path:"/photos/" + name,relativePath:name,size:1,modified:0,created:0,metadata:PhotoMetadata()) }
+        XCTAssertEqual(ThumbnailService.previewStages(for:asset("a.ARW")),[512,ThumbnailService.embeddedPreviewLimit,4096])
+        XCTAssertEqual(ThumbnailService.previewStages(for:asset("a.jpg")),[512,4096])
+        // The middle stage must never be large enough to decode the RAW itself.
+        XCTAssertLessThan(ThumbnailService.embeddedPreviewLimit,4096)
+    }
     func testRAWPreviewTrimsOnlyFullyBlackEdgesWithinTwoPercent() throws {
         func frame(_ paint: (CGContext) -> Void) -> CGImage {
             let context = CGContext(data:nil,width:1000,height:600,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
