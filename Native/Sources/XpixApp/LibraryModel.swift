@@ -150,14 +150,19 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     /// clipped highlights and shadows painted red and blue.
     var editGuides = false
     var editClipWarning = false
-    /// The crop tool is up: the whole photo is shown with the crop over it.
-    var editCropping = false
+    /// 变换 is up: the whole photo is shown with the crop over it, and the crop,
+    /// the angle, the quarter turns and the mirror are all set there.
+    var editTransforming = false
     var cropAspect: CropAspect = .free
     /// Fixed ratios the other way up — 2:3 instead of 3:2.
     var cropPortrait = false
     func rotateEdit(clockwise: Bool) { grade.rotate(clockwise:clockwise) }
     func mirrorEdit() { grade.mirror() }
-    func resetCrop() { grade.crop = .full; cropAspect = .free }
+    /// The photo's frame as it came: no turn, flip, angle or crop.
+    func resetTransform() {
+        grade.quarterTurns = 0; grade.mirrored = false; grade.angle = 0; grade.crop = .full
+        cropAspect = .free
+    }
     /// The histogram of the edit as it stands, for the sidebar to show instead of
     /// the original's while editing. Nil until the first render.
     var editHistogram: Histogram?
@@ -515,7 +520,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         editingAsset = asset
         editHistogram = nil
         editPreview = nil
-        editCropping = false
+        editTransforming = false
         exportFromEdit = false
         grade = grades[asset.id] ?? ColorGrade()
         editStatus = ""
@@ -530,7 +535,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         grade = grades[asset.id] ?? ColorGrade()
         editHistogram = nil
         editPreview = nil
-        editCropping = false
+        editTransforming = false
         editStatus = ""
     }
     /// Leaving keeps the numbers, so the photo reopens as it was left.

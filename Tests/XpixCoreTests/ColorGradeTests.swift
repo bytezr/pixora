@@ -240,6 +240,74 @@ extension CoreTests {
     grade.crop = ColorGrade.Crop(x: 0.6, y: 0, width: 0.6, height: 1)
     XCTAssertThrowsError(try grade.validate())
   }
+  func testStraighteningKeepsTheFrameFilledAndTurnsWithTheGeometry() throws {
+    var grade = ColorGrade()
+    grade.angle = 12
+    XCTAssertTrue(grade.hasGeometry)
+    let turned = try grade.apply(to: halves())
+    // The frame keeps its size and no corner is left empty.
+    XCTAssertEqual(turned.extent.size, CGSize(width: 4, height: 2))
+    for (x, y) in [(0, 0), (3, 0), (0, 1), (3, 1)] {
+      XCTAssertEqual(pixel(turned, x: CGFloat(x), y: CGFloat(y))[3], 1, accuracy: 0.001)
+    }
+    XCTAssertGreaterThan(pixel(turned, x: 0, y: 1)[0], 0.9)
+    XCTAssertGreaterThan(pixel(turned, x: 3, y: 0)[2], 0.9)
+    // Growing to cover: none at 0°, the long side over the short at 45°.
+    XCTAssertEqual(ColorGrade.straightenScale(angle: 0, aspect: 2), 1, accuracy: 1e-9)
+    XCTAssertEqual(ColorGrade.straightenScale(angle: -45, aspect: 0.5), 3 * sqrt(0.5), accuracy: 1e-9)
+    // The transform tool is shown the photo unstraightened; 修改前 keeps the angle.
+    XCTAssertEqual(try grade.apply(to: halves(), scale: 1, cropped: false).extent.size, CGSize(width: 4, height: 2))
+    XCTAssertEqual(grade.geometryOnly.angle, 12)
+    // A mirror as shown turns the other way; a quarter turn keeps it.
+    grade.mirror()
+    XCTAssertEqual(grade.angle, -12)
+    grade.rotate(clockwise: true)
+    XCTAssertEqual(grade.angle, -12)
+    grade.angle = 46
+    XCTAssertThrowsError(try grade.validate())
+  }
+  func testDistortionCorrectionKeepsTheFrameFilledAndMovesTheMiddle() throws {
+    // A 64×32 photo, red on the left half, blue on the right.
+    let photo = solid(1, 0, 0, width: 32, height: 32).composited(over: solid(0, 0, 1, width: 64, height: 32))
+    var grade = ColorGrade()
+    for amount: Float in [-100, 100] {
+      grade.distortion = amount
+      XCTAssertTrue(grade.hasGeometry)
+      let out = try grade.apply(to: photo)
+      XCTAssertEqual(out.extent.size, CGSize(width: 64, height: 32))
+      for (x, y) in [(0, 0), (63, 0), (0, 31), (63, 31), (32, 0), (0, 16)] {
+        XCTAssertEqual(pixel(out, x: CGFloat(x), y: CGFloat(y))[3], 1, accuracy: 0.001, "\(amount) at \(x),\(y)")
+      }
+      // Radial about the centre: the halves stay on their sides.
+      XCTAssertGreaterThan(pixel(out, x: 4, y: 16)[0], 0.9)
+      XCTAssertGreaterThan(pixel(out, x: 60, y: 16)[2], 0.9)
+    }
+    // A red column near the left edge: correcting barrel takes each point from
+    // nearer the centre, so the column lands further out.
+    let column = solid(1, 0, 0, width: 2, height: 32).transformed(by: CGAffineTransform(translationX: 8, y: 0))
+      .composited(over: solid(0, 0, 0, width: 64, height: 32))
+    grade.distortion = 100
+    let moved = try grade.apply(to: column)
+    XCTAssertLessThan(pixel(moved, x: 8, y: 16)[0], 0.5)
+    XCTAssertGreaterThan((0..<8).map { pixel(moved, x: CGFloat($0), y: 16)[0] }.max()!, 0.5)
+    grade.distortion = 101
+    XCTAssertThrowsError(try grade.validate())
+  }
+  func testVignetteDarkensOrLightensTheCornersAndLeavesTheCentre() throws {
+    let grey = solid(0.2, 0.2, 0.2, width: 60, height: 40)
+    let base = pixel(grey, x: 30, y: 20)[0]
+    var grade = ColorGrade()
+    grade.vignette = 80
+    let dark = try grade.apply(to: grey)
+    XCTAssertEqual(dark.extent, grey.extent)
+    XCTAssertEqual(pixel(dark, x: 30, y: 20)[0], base, accuracy: 0.002)
+    XCTAssertLessThan(pixel(dark, x: 0, y: 0)[0], base * 0.5)
+    grade.vignette = -80
+    XCTAssertGreaterThan(pixel(try grade.apply(to: grey), x: 59, y: 39)[0], base * 3)
+    // A later start leaves more of the photo alone.
+    grade.vignette = 80; grade.vignetteMidpoint = 100
+    XCTAssertEqual(pixel(try grade.apply(to: grey), x: 50, y: 20)[0], base, accuracy: 0.003)
+  }
   func testGrainTexturesMidtonesKeepsExtentAndIsOffByDefault() throws {
     let input = solid(0.2, 0.2, 0.2, width: 64, height: 64)
     var grade = ColorGrade()
@@ -251,6 +319,26 @@ extension CoreTests {
     XCTAssertGreaterThan(values.max()! - values.min()!, 0.01)
     grade.grain = 101
     XCTAssertThrowsError(try grade.validate())
+  }
+  func testEachGrainTypeTexturesAndOnlyColourGrainSplitsTheChannels() throws {
+    let input = solid(0.2, 0.2, 0.2, width: 64, height: 64)
+    for type in ColorGrade.GrainType.allCases {
+      var grade = ColorGrade()
+      grade.grain = 80
+      grade.grainType = type
+      let grainy = try grade.apply(to: input)
+      XCTAssertEqual(grainy.extent, input.extent, "\(type)")
+      let samples = (0..<32).map { pixel(grainy, x: CGFloat($0 * 2), y: 20) }
+      let reds = samples.map { $0[0] }
+      XCTAssertGreaterThan(reds.max()! - reds.min()!, 0.005, "\(type)")
+      let split = samples.map { max(abs($0[0] - $0[1]), abs($0[1] - $0[2])) }.max()!
+      if type == .color { XCTAssertGreaterThan(split, 0.002) } else { XCTAssertLessThan(split, 0.001, "\(type)") }
+    }
+    // Uniform grain scales each tone, so black stays black.
+    var grade = ColorGrade()
+    grade.grain = 100
+    grade.grainType = .uniform
+    XCTAssertEqual(pixel(try grade.apply(to: solid(0, 0, 0, width: 16, height: 16)), x: 8, y: 8)[0], 0, accuracy: 1e-6)
   }
   func testKelvinReadsWarmerAsHigher() {
     XCTAssertEqual(ColorGrade.kelvin(0, base: 5200), 5200, accuracy: 1e-9)

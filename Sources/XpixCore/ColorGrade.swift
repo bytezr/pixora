@@ -38,6 +38,13 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   /// Film grain, 0...100, and its size, 0...100 (about 1 to 4 pixels of the original).
   public var grain: Float = 0
   public var grainSize: Float = 25
+  public var grainType = GrainType.film
+  /// A vignette over what is kept: -100...100, darker corners positive, lighter
+  /// negative; where it starts, 0...100 from the centre out; and how softly it
+  /// comes in, 0...100. It follows the frame's shape.
+  public var vignette: Float = 0
+  public var vignetteMidpoint: Float = 50
+  public var vignetteFeather: Float = 50
   // MARK: Detail — all 0...100.
   public var sharpness: Float = 0
   public var noiseReduction: Float = 0
@@ -58,10 +65,19 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   /// Shadows, midtones, highlights.
   public var grading: [Tone] = Array(repeating: Tone(), count: 3)
   // MARK: Geometry — applied first, so every radius is measured on what is kept.
+  /// Lens distortion, -100...100, corrected about the centre of the original
+  /// before it is turned: positive straightens barrel distortion, which bows
+  /// lines outwards, negative pincushion. The photo grows as much as it must to
+  /// leave no edge empty.
+  public var distortion: Float = 0
   /// Clockwise quarter turns, 0...3, applied after `mirrored`.
   public var quarterTurns = 0
   /// Flipped left to right before turning.
   public var mirrored = false
+  /// Degrees, -45...45, clockwise as shown, after the turns and flip. The photo
+  /// turns about its centre and grows until it covers its own frame again, so no
+  /// corner is left empty and the frame keeps its size; the crop is taken from it.
+  public var angle: Double = 0
   /// What is kept, as a fraction of the turned and mirrored photo, from its top left.
   public var crop = Crop.full
   public init() {}
@@ -73,17 +89,21 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     }
     public static let full = Crop(x: 0, y: 0, width: 1, height: 1)
   }
-  /// The same turns, flip and crop and nothing else: what 修改前 is shown as, so
-  /// before and after line up.
+  /// The same turns, angle, flip and crop and nothing else: what 修改前 is shown
+  /// as, so before and after line up. The lens correction is left out: it is
+  /// what 修改前 is there to compare.
   public var geometryOnly: ColorGrade {
     var geometry = ColorGrade()
     geometry.quarterTurns = quarterTurns
     geometry.mirrored = mirrored
+    geometry.angle = angle
     geometry.crop = crop
     return geometry
   }
-  public var hasGeometry: Bool { quarterTurns != 0 || mirrored || crop != .full }
+  public var hasGeometry: Bool { distortion != 0 || quarterTurns != 0 || mirrored || angle != 0 || crop != .full }
+  public static let angleRange: ClosedRange<Double> = -45...45
   /// Turns the photo a quarter, taking the crop along so it keeps the same content.
+  /// The angle is kept: it is measured from the turned photo, and turns with it.
   public mutating func rotate(clockwise: Bool) {
     let c = crop
     if clockwise {
@@ -99,8 +119,35 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   public mutating func mirror() {
     mirrored.toggle()
     quarterTurns = (4 - quarterTurns) % 4
+    angle = angle == 0 ? 0 : -angle
     crop.x = 1 - crop.x - crop.width
   }
+  /// How much a photo of this width over height grows when turned by `angle`
+  /// degrees to cover its own frame: the frame, turned back, must fit inside it.
+  public static func straightenScale(angle: Double, aspect: Double) -> Double {
+    let a = abs(angle) * .pi / 180
+    return cos(a) + max(aspect, 1 / max(aspect, 1e-9)) * sin(a)
+  }
+  /// The lens correction, on the original as it came. An output point a
+  /// fraction `r` of the half diagonal from the centre is taken from `r(1 - k r²)`
+  /// of it, then all of it from nearer the centre by `zoom`, so pincushion's
+  /// correction, which reaches beyond the edges, reaches no further than the corners.
+  public func undistorted(_ image: CIImage) -> CIImage {
+    guard distortion != 0, let kernel = Self.lensKernel else { return image }
+    let e = image.extent
+    let k = CGFloat(distortion) / 100 * 0.25
+    let zoom = k < 0 ? 1 / (1 - k) : 1
+    let warped = kernel.apply(
+      extent: e, roiCallback: { _, _ in e }, image: image.clampedToExtent(),
+      arguments: [CIVector(x: e.midX, y: e.midY), k, zoom, hypot(e.width, e.height) / 2])
+    return warped.map { Pipeline.normalized($0.cropped(to: e)) } ?? image
+  }
+  private static let lensKernel: CIWarpKernel? = CIWarpKernel(source: """
+    kernel vec2 lens(vec2 centre, float k, float zoom, float span) {
+      vec2 d = (destCoord() - centre) / span;
+      return centre + d * span * zoom * (1.0 - k * dot(d, d));
+    }
+    """)
   /// The turns and flip alone, for showing the whole photo while cropping it.
   public func oriented(_ image: CIImage) -> CIImage {
     var result = image
@@ -111,7 +158,21 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     }
     return Pipeline.normalized(result)
   }
-  /// The crop, on an image already turned and flipped.
+  /// The angle, on an image already turned and flipped: turned about its centre,
+  /// grown to cover its frame, and cut back to it. The edge is extended first so
+  /// the border pixels stay opaque.
+  public func straightened(_ image: CIImage) -> CIImage {
+    guard angle != 0 else { return image }
+    let e = image.extent
+    let s = Self.straightenScale(angle: angle, aspect: e.width / max(1, e.height))
+    // Clockwise on screen is a negative angle in Core Image's y-up space.
+    let t = CGAffineTransform(translationX: -e.midX, y: -e.midY)
+      .concatenating(CGAffineTransform(rotationAngle: -CGFloat(angle) * .pi / 180))
+      .concatenating(CGAffineTransform(scaleX: CGFloat(s), y: CGFloat(s)))
+      .concatenating(CGAffineTransform(translationX: e.midX, y: e.midY))
+    return image.clampedToExtent().transformed(by: t).cropped(to: e)
+  }
+  /// The crop, on an image already turned, flipped and straightened.
   public func cropped(_ image: CIImage) -> CIImage {
     guard crop != .full else { return image }
     let e = image.extent
@@ -180,6 +241,12 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     public init() {}
   }
   public enum Range: Int, CaseIterable, Sendable { case shadows, midtones, highlights }
+  /// How the grain looks. `film` is grey grain in the midtones, as black-and-white
+  /// and most colour film shows it; `color` the same with each channel its own, the
+  /// speckle of fast colour negative; `coarse` a fine grain over clumps two and a
+  /// half times its size, a pushed film; `uniform` a grain that scales each tone
+  /// by the same amount, as even in the shadows as in the highlights.
+  public enum GrainType: String, CaseIterable, Codable, Sendable { case film, color, coarse, uniform }
 
   public var isNeutral: Bool {
     var normalized = self
@@ -196,7 +263,9 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
       ("blacks", blacks, bipolar), ("temperature", temperature, Float(-400)...400), ("tint", tint, bipolar),
       ("vibrance", vibrance, bipolar), ("saturation", saturation, bipolar), ("texture", texture, bipolar),
       ("clarity", clarity, bipolar), ("dehaze", dehaze, bipolar), ("grain", grain, unipolar),
-      ("grainSize", grainSize, unipolar), ("sharpness", sharpness, unipolar),
+      ("grainSize", grainSize, unipolar), ("vignette", vignette, bipolar),
+      ("vignetteMidpoint", vignetteMidpoint, unipolar), ("vignetteFeather", vignetteFeather, unipolar),
+      ("distortion", distortion, bipolar), ("sharpness", sharpness, unipolar),
       ("noiseReduction", noiseReduction, unipolar), ("colorNoiseReduction", colorNoiseReduction, unipolar),
     ] {
       guard v.isFinite, range.contains(v) else { throw XpixError("\(name) 超出范围 \(range)") }
@@ -212,6 +281,7 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
         guard v.isFinite, bipolar.contains(v) else { throw XpixError("HSL 超出范围 -100...100") }
       }
     }
+    guard angle.isFinite, Self.angleRange.contains(angle) else { throw XpixError("旋转角度须在 -45°...45° 之内") }
     guard (0...3).contains(quarterTurns), crop.width > 0, crop.height > 0, crop.x >= -1e-9, crop.y >= -1e-9,
       crop.x + crop.width <= 1 + 1e-9, crop.y + crop.height <= 1 + 1e-9
     else { throw XpixError("裁剪须落在照片之内，旋转为 0...3 个直角") }
@@ -224,10 +294,11 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   /// `scale` is the image's size relative to the original, so radii measured in
   /// the original's pixels — sharpening, noise reduction — mean the same on a
   /// preview. Texture, clarity and dehaze radii are relative to the image itself.
-  /// `cropped: false` turns and flips but keeps the whole photo, for the crop tool.
+  /// `cropped: false` turns and flips but neither straightens nor crops, for the
+  /// transform tool, which draws the angle and the crop over it itself.
   public func apply(to image: CIImage, scale: CGFloat, cropped keep: Bool = true) throws -> CIImage {
     try validate()
-    let image = keep ? cropped(oriented(image)) : oriented(image)
+    let image = keep ? cropped(straightened(oriented(undistorted(image)))) : oriented(undistorted(image))
     let extent = image.extent
     let long = max(extent.width, extent.height)
     var result = image
@@ -268,6 +339,7 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     if texture != 0 { result = try localContrast(result, radius: long * 0.003, amount: texture, extent: extent) }
     if clarity != 0 { result = try localContrast(result, radius: long * 0.012, amount: clarity, extent: extent) }
     if dehaze != 0 { result = try dehazed(result, radius: long * 0.02, extent: extent) }
+    if vignette != 0 { result = try vignetted(result, extent: extent) }
     if noiseReduction > 0 {
       let f = CIFilter.noiseReduction()
       f.inputImage = result.clampedToExtent()
@@ -308,32 +380,90 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   public static func temperature(kelvin: Double, base: Double) -> Float {
     Float(log2(kelvin / base) / 0.6 * 100)
   }
-  /// Grain as a grey noise layer soft-lit over the photo: soft light leaves black
-  /// and white nearly alone and moves the midtones most, where film grain shows.
-  /// Its size is in pixels of the original, so the preview shows it as coarse as
-  /// the saved copy will have it.
+  /// Towards black, or white, by a radial ramp stretched to the frame's shape: in
+  /// units where the edges' midpoints are 1 from the centre, it rises from
+  /// nothing to all over the width the feather gives, about the midpoint, eased
+  /// at both ends.
+  private func vignetted(_ image: CIImage, extent: CGRect) throws -> CIImage {
+    let middle = 0.5 + CGFloat(vignetteMidpoint) / 100 * 0.9
+    let width = 0.05 + CGFloat(vignetteFeather) / 100
+    let ramp = CIFilter.radialGradient()
+    ramp.center = .zero
+    ramp.radius0 = Float(max(0, middle - width / 2))
+    ramp.radius1 = Float(middle + width / 2)
+    ramp.color0 = CIColor(red: 0, green: 0, blue: 0)
+    ramp.color1 = CIColor(red: 1, green: 1, blue: 1)
+    let eased = CIFilter.toneCurve()
+    eased.inputImage = try output(ramp)
+      .transformed(by: CGAffineTransform(scaleX: extent.width / 2, y: extent.height / 2)
+        .concatenating(CGAffineTransform(translationX: extent.midX, y: extent.midY)))
+      .cropped(to: extent)
+    eased.point0 = CGPoint(x: 0, y: 0); eased.point1 = CGPoint(x: 0.25, y: 0.1)
+    eased.point2 = CGPoint(x: 0.5, y: 0.5); eased.point3 = CGPoint(x: 0.75, y: 0.9)
+    eased.point4 = CGPoint(x: 1, y: 1)
+    // The ramp scaled by the amount: a full vignette leaves a little of the corner.
+    let strength = CGFloat(abs(vignette)) / 100 * 0.85
+    let mask = CIFilter.colorMatrix()
+    mask.inputImage = try output(eased)
+    mask.rVector = CIVector(x: strength, y: 0, z: 0, w: 0)
+    mask.gVector = CIVector(x: 0, y: strength, z: 0, w: 0)
+    mask.bVector = CIVector(x: 0, y: 0, z: strength, w: 0)
+    let target = vignette > 0 ? CIColor(red: 0, green: 0, blue: 0) : CIColor(red: 1, green: 1, blue: 1)
+    let blend = CIFilter.blendWithMask()
+    blend.inputImage = CIImage(color: target).cropped(to: extent)
+    blend.backgroundImage = image
+    blend.maskImage = try output(mask)
+    return try output(blend).cropped(to: extent)
+  }
+  /// Grain as a noise layer over the photo. Soft light leaves black and white
+  /// nearly alone and moves the midtones most, where film grain shows; `uniform`
+  /// multiplies instead. Its size is in pixels of the original, so the preview
+  /// shows it as coarse as the saved copy will have it.
   private func grained(_ image: CIImage, scale: CGFloat, extent: CGRect) throws -> CIImage {
-    guard let noise = CIFilter.randomGenerator().outputImage else { return image }
     let pixels = CGFloat(1 + Double(grainSize) / 100 * 3) * max(scale, 0.05)
     let amount = CGFloat(grain) / 100 * 0.35
-    // One channel of the noise, centred on mid grey, spread by the amount.
-    let grey = CIFilter.colorMatrix()
-    grey.inputImage = noise
-    grey.rVector = CIVector(x: amount, y: 0, z: 0, w: 0)
-    grey.gVector = CIVector(x: amount, y: 0, z: 0, w: 0)
-    grey.bVector = CIVector(x: amount, y: 0, z: 0, w: 0)
-    grey.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-    grey.biasVector = CIVector(x: 0.5 - amount / 2, y: 0.5 - amount / 2, z: 0.5 - amount / 2, w: 1)
-    var layer = try output(grey).transformed(by: CGAffineTransform(scaleX: pixels, y: pixels))
-    // A touch of blur, so the grain is round rather than square pixels.
-    let soften = CIFilter.gaussianBlur()
-    soften.inputImage = layer
-    soften.radius = Float(pixels * 0.5)
-    layer = try output(soften).cropped(to: extent)
+    let layer: CIImage
+    switch grainType {
+    case .film: layer = try noise(pixels: pixels, amount: amount, centre: 0.5, colored: false, extent: extent)
+    case .color: layer = try noise(pixels: pixels, amount: amount, centre: 0.5, colored: true, extent: extent)
+    case .coarse:
+      // Averaging two layers narrows the spread, so each is drawn wider.
+      let fine = try noise(pixels: pixels, amount: amount * 1.4, centre: 0.5, colored: false, extent: extent)
+      let clumps = try noise(pixels: pixels * 2.5, amount: amount * 1.4, centre: 0.5, colored: false, extent: extent,
+                             offset: CGPoint(x: 997, y: 613))
+      layer = try mix(fine, clumps, 0.55)
+    case .uniform:
+      // About 1: each tone is scaled, not shifted, so the shadows are not swamped.
+      let layer = try noise(pixels: pixels, amount: amount * 0.7, centre: 1, colored: false, extent: extent)
+      let multiply = CIFilter.multiplyCompositing()
+      multiply.inputImage = layer
+      multiply.backgroundImage = image
+      return try output(multiply).cropped(to: extent)
+    }
     let blend = CIFilter.softLightBlendMode()
     blend.inputImage = layer
     blend.backgroundImage = image
     return try output(blend).cropped(to: extent)
+  }
+  /// Noise `pixels` across, spread by `amount` about `centre`: grey from one
+  /// channel of the random image, or coloured from all three. Blurred a touch so
+  /// the grain is round rather than square pixels. `offset` takes a different
+  /// stretch of the random image, for a second layer that does not repeat the first.
+  private func noise(pixels: CGFloat, amount: CGFloat, centre: CGFloat, colored: Bool, extent: CGRect,
+                     offset: CGPoint = .zero) throws -> CIImage {
+    guard let random = CIFilter.randomGenerator().outputImage else { throw XpixError("Core Image 滤镜失败：随机噪声") }
+    let spread = CIFilter.colorMatrix()
+    spread.inputImage = random.transformed(by: CGAffineTransform(translationX: offset.x, y: offset.y))
+    spread.rVector = CIVector(x: amount, y: 0, z: 0, w: 0)
+    spread.gVector = colored ? CIVector(x: 0, y: amount, z: 0, w: 0) : CIVector(x: amount, y: 0, z: 0, w: 0)
+    spread.bVector = colored ? CIVector(x: 0, y: 0, z: amount, w: 0) : CIVector(x: amount, y: 0, z: 0, w: 0)
+    spread.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+    let bias = centre - amount / 2
+    spread.biasVector = CIVector(x: bias, y: bias, z: bias, w: 1)
+    let soften = CIFilter.gaussianBlur()
+    soften.inputImage = try output(spread).transformed(by: CGAffineTransform(scaleX: pixels, y: pixels))
+    soften.radius = Float(pixels * 0.5)
+    return try output(soften).cropped(to: extent)
   }
 
   /// Brightening pushes the top of the range past white, and clipping it there

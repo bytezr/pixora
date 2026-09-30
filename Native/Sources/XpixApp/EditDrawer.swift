@@ -76,7 +76,8 @@ actor EditRenderer {
     struct Request: Equatable {
         var asset: String?
         var grade: ColorGrade
-        /// False while cropping: turned and flipped, but the whole photo.
+        /// False while transforming: turned and flipped, but neither straightened
+        /// nor cropped — the transform tool draws those itself.
         var cropped: Bool
         var warning: Bool
     }
@@ -152,7 +153,7 @@ struct EditDrawer: View {
     private var rendered: NSImage? { renderedID == model.editingAsset?.id ? renderedImage : nil }
     @State private var ready = false
     @State private var renderRequests: AsyncStream<EditRenderer.Request>.Continuation?
-    /// Whether `rendered` is the cropped photo or the whole one the crop tool shows.
+    /// Whether `rendered` is the finished photo or the whole one 变换 shows.
     @State private var renderedCropped = true
     @State private var warning: NSImage?
     /// 修改前 with the edit's turns, flip and crop; nil while it has none.
@@ -201,8 +202,11 @@ struct EditDrawer: View {
             controls
         }
         .background(ContentCanvas.color)
-        // Esc leaves the crop tool first, then the drawer.
-        .background(EscapeToClose { if model.editCropping { model.editCropping = false } else { model.closeEdit() } })
+        // Esc leaves 变换 first, then the drawer.
+        .background(EscapeToClose {
+            if model.editTransforming { withAnimation(.snappy(duration:0.2)) { model.editTransforming = false } }
+            else { model.closeEdit() }
+        })
         .task(id:model.editingAsset?.id) { await load() }
         // One in-flight render and one pending value. Continuous dragging still
         // publishes completed frames, without building a queue of obsolete edits.
@@ -240,8 +244,12 @@ struct EditDrawer: View {
         if !Task.isCancelled { ready = true }
     }
     private var request: EditRenderer.Request {
-        EditRenderer.Request(asset:model.editingAsset?.id,grade:model.grade,cropped:!model.editCropping,
-                             warning:model.editClipWarning)
+        var grade = model.grade
+        // 变换 draws the angle and the crop over the whole photo itself, so moving
+        // them is not a new render; only a turn or the mirror is.
+        if model.editTransforming { grade.angle = 0; grade.crop = .full }
+        return EditRenderer.Request(asset:model.editingAsset?.id,grade:grade,cropped:!model.editTransforming,
+                                    warning:model.editClipWarning)
     }
     private struct BeforeKey: Equatable { var ready: Bool; var geometry: ColorGrade; var shown: Bool }
     private func render(_ request: EditRenderer.Request) async {
@@ -283,18 +291,20 @@ struct EditDrawer: View {
             ContentCanvas.color
             if let original {
                 let after = rendered ?? original
-                Group {
-                    if model.editCropping {
-                        // The whole turned photo under the crop; until that frame
-                        // arrives the cropped one would put the crop in the wrong place.
-                        if let rendered,!renderedCropped {
-                            CropEditor(image:rendered,crop:$model.grade.crop,
-                                       ratio:model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
-                                                                    portrait:model.cropPortrait))
-                        } else {
-                            ProgressView()
-                        }
+                if model.editTransforming {
+                    // The whole turned photo under the crop; until that frame
+                    // arrives the finished one would put the crop in the wrong place.
+                    if let rendered,!renderedCropped {
+                        TransformEditor(image:rendered,grade:$model.grade,
+                                        ratio:model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
+                                                                     portrait:model.cropPortrait),
+                                        inset:EdgeInsets(top:ChromeMetrics.top + ChromeMetrics.margin,leading:28,bottom:28,trailing:28))
+                            .accessibilityLabel(model.editingAsset?.name ?? "照片")
                     } else {
+                        ProgressView()
+                    }
+                } else {
+                    Group {
                         switch model.editComparison {
                         case .off:
                             shown(after)
@@ -309,15 +319,76 @@ struct EditDrawer: View {
                                 .overlay { if model.editGuides { GuideOverlay() } }
                         }
                     }
+                    .padding(ChromeMetrics.margin)
+                    .accessibilityLabel(model.editingAsset?.name ?? "照片")
                 }
-                .padding(ChromeMetrics.margin)
-                .accessibilityLabel(model.editingAsset?.name ?? "照片")
             } else {
                 ProgressView()
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        .overlay(alignment:.top) {
+            if model.editTransforming {
+                GlassGroup(spacing:0) { transformBar }
+                    .transition(.move(edge:.top).combined(with:.opacity))
+            }
+        }
         // A new ratio re-frames the crop: the largest of that shape, centred.
         .onChange(of:[model.cropAspect.rawValue,String(model.cropPortrait)]) { _,_ in fitCropToAspect() }
+    }
+    /// 变换's controls, floating over the top of the photo where the export
+    /// drawer's bar floats: the crop's ratio, the quarter turns and the mirror,
+    /// the angle, and the way back.
+    private var transformBar: some View {
+        let angle = Binding<Float>(get:{ Float(model.grade.angle) },
+                                   set:{ model.grade.angle = min(45,max(-45,Double($0))) })
+        return HStack(spacing:14) {
+            Menu {
+                Picker("裁剪比例",selection:$model.cropAspect) {
+                    ForEach(CropAspect.allCases) { aspect in Text(aspect.title).tag(aspect) }
+                }.pickerStyle(.inline).labelsHidden()
+                Divider()
+                Toggle("竖向",isOn:$model.cropPortrait)
+                    .disabled(model.cropAspect == .free || model.cropAspect == .original || model.cropAspect == .square)
+                Button("还原裁剪") { model.grade.crop = .full; model.cropAspect = .free }.disabled(model.grade.crop == .full)
+            } label: {
+                Label(model.cropAspect.title,systemImage:"aspectratio")
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .help("裁剪比例").accessibilityLabel("裁剪比例")
+            HStack(spacing:2) {
+                barButton("rotate.left","逆时针旋转 90°") { model.rotateEdit(clockwise:false) }
+                barButton("rotate.right","顺时针旋转 90°") { model.rotateEdit(clockwise:true) }
+                barButton("arrow.left.and.right.righttriangle.left.righttriangle.right","水平镜像") { model.mirrorEdit() }
+            }
+            HStack(spacing:6) {
+                Text("角度").foregroundStyle(.secondary)
+                ResetSlider(value:angle,range:-45...45,step:0.1,neutral:0)
+                    .frame(width:140)
+                    .help("拉直，双击归零；也可在裁剪框外拖动照片旋转")
+                    .accessibilityLabel("旋转角度")
+                Text(String(format:"%.1f°",model.grade.angle == 0 ? 0 : model.grade.angle))
+                    .monospacedDigit().foregroundStyle(.secondary)
+                    .frame(width:44,alignment:.trailing)
+                    .onTapGesture(count:2) { model.grade.angle = 0 }
+                    .help("双击归零")
+            }
+            Spacer(minLength:8)
+            Button("还原") { model.resetTransform() }
+                .disabled(model.grade.quarterTurns == 0 && !model.grade.mirrored && model.grade.angle == 0
+                          && model.grade.crop == .full && model.cropAspect == .free)
+                .help("撤销旋转、镜像与裁剪")
+            Button {
+                withAnimation(.snappy(duration:0.2)) { model.editTransforming = false }
+            } label: {
+                Label("完成",systemImage:"checkmark").foregroundStyle(Color.accentColor)
+            }
+            .help("完成变换 Esc").accessibilityLabel("完成变换")
+        }
+        .font(.caption).controlSize(.small).buttonStyle(.borderless)
+        .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
+        .glassBar(Capsule())
+        .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
+        .disabled(model.editBusy)
     }
     /// The edited photo with what the toolbar asks to be drawn over it.
     private func shown(_ image: NSImage) -> some View {
@@ -329,8 +400,17 @@ struct EditDrawer: View {
             }
             .overlay { if model.editGuides { GuideOverlay() } }
     }
+    /// A symbol at the size of the bar's text rather than of a small control, on
+    /// a target as tall as the bar allows.
+    private func barButton(_ symbol: String,_ title: String,action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            Image(systemName:symbol).font(.system(size:15,weight:.medium))
+                .frame(width:30,height:26).contentShape(Rectangle())
+        }
+        .help(title).accessibilityLabel(title)
+    }
     private func fitCropToAspect() {
-        guard let rendered,let ratio = model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
+        guard let rendered,!renderedCropped,let ratio = model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
                                                              portrait:model.cropPortrait) else { return }
         // Normalised width over height for that pixel ratio.
         let k = Double(ratio) / Double(rendered.size.width / max(1,rendered.size.height))
@@ -378,18 +458,35 @@ struct EditDrawer: View {
                     row("自然饱和度",$model.grade.vibrance,in:-100...100)
                     row("饱和度",$model.grade.saturation,in:-100...100)
                 }
-                section("效果",reset:{ $0.texture = 0; $0.clarity = 0; $0.dehaze = 0; $0.grain = 0; $0.grainSize = ColorGrade().grainSize }) {
+                section("效果",reset:{ $0.texture = 0; $0.clarity = 0; $0.dehaze = 0 }) {
                     row("纹理",$model.grade.texture,in:-100...100)
                     row("清晰度",$model.grade.clarity,in:-100...100)
                     row("去雾",$model.grade.dehaze,in:-100...100)
-                    row("颗粒",$model.grade.grain,in:0...100) { String(format:"%.0f",$0) }
-                    row("颗粒大小",$model.grade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
+                }
+                section("颗粒",reset:{ $0.grain = 0; $0.grainSize = ColorGrade().grainSize; $0.grainType = ColorGrade().grainType }) {
+                    Picker("颗粒类型",selection:$model.grade.grainType) {
+                        ForEach(Self.grainTypes,id:\.0) { type,title,_ in Text(title).tag(type) }
+                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                        .help(Self.grainTypes.first { $0.0 == model.grade.grainType }?.2 ?? "")
+                    row("数量",$model.grade.grain,in:0...100) { String(format:"%.0f",$0) }
+                    row("大小",$model.grade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
                         .disabled(model.grade.grain == 0)
+                }
+                section("暗角",reset:{ $0.vignette = 0; $0.vignetteMidpoint = ColorGrade().vignetteMidpoint; $0.vignetteFeather = ColorGrade().vignetteFeather }) {
+                    row("数量",$model.grade.vignette,in:-100...100)
+                    row("中点",$model.grade.vignetteMidpoint,in:0...100,neutral:ColorGrade().vignetteMidpoint,alwaysFormat:true) { String(format:"%.0f",$0) }
+                        .disabled(model.grade.vignette == 0)
+                    row("羽化",$model.grade.vignetteFeather,in:0...100,neutral:ColorGrade().vignetteFeather,alwaysFormat:true) { String(format:"%.0f",$0) }
+                        .disabled(model.grade.vignette == 0)
                 }
                 section("细节",reset:{ $0.sharpness = 0; $0.noiseReduction = 0; $0.colorNoiseReduction = 0 }) {
                     row("锐化",$model.grade.sharpness,in:0...100) { String(format:"%.0f",$0) }
                     row("亮度降噪",$model.grade.noiseReduction,in:0...100) { String(format:"%.0f",$0) }
                     row("色彩降噪",$model.grade.colorNoiseReduction,in:0...100) { String(format:"%.0f",$0) }
+                }
+                section("畸变矫正",reset:{ $0.distortion = 0 }) {
+                    // Positive straightens lines a wide lens bows outwards.
+                    row("扭曲度",$model.grade.distortion,in:-100...100)
                 }
                 section("曲线",reset:{ grade in
                     for channel in ColorGrade.CurveChannel.allCases { grade[channel] = ColorGrade.CurvePoint.linear }
@@ -431,6 +528,12 @@ struct EditDrawer: View {
     /// The RAW colour-temperature scale. Wider than a JPEG's relative ±100 because
     /// a RAW's white balance can be set anywhere, not only nudged.
     static let kelvinRange: ClosedRange<Float> = 2000...12000
+    private static let grainTypes: [(ColorGrade.GrainType,String,String)] = [
+        (.film,"胶片","灰色颗粒，集中在中间调"),
+        (.color,"彩色","三个颜色通道各自起伏，像高感彩色负片"),
+        (.coarse,"粗粒","细颗粒叠在成团的大颗粒上，像增感冲洗"),
+        (.uniform,"均匀","按比例作用于每个亮度，暗部和亮部一样均匀"),
+    ]
     private static let ranges: [(ColorGrade.Range,String)] = [(.shadows,"阴影"),(.midtones,"中间调"),(.highlights,"高光")]
     private static let rainbow: [Color] = stride(from:0.0,through:1,by:1.0 / 6).map { Color(hue:$0,saturation:0.8,brightness:0.9) }
     /// One tonal range: the hue it leans to, over a rainbow, and how far.
@@ -527,13 +630,15 @@ struct EditDrawer: View {
     }
 }
 
-/// Thirds, drawn in white over a thin dark line so they read on any photo.
+/// Thirds, drawn in white over a thin dark line so they read on any photo; a
+/// finer grid, for lining up a horizon while the photo is turned.
 struct GuideOverlay: View {
+    var divisions = 3
     var body: some View {
         Canvas { context,size in
             var path = Path()
-            for i in 1...2 {
-                let x = size.width * CGFloat(i) / 3,y = size.height * CGFloat(i) / 3
+            for i in 1..<divisions {
+                let x = size.width * CGFloat(i) / CGFloat(divisions),y = size.height * CGFloat(i) / CGFloat(divisions)
                 path.move(to:CGPoint(x:x,y:0)); path.addLine(to:CGPoint(x:x,y:size.height))
                 path.move(to:CGPoint(x:0,y:y)); path.addLine(to:CGPoint(x:size.width,y:y))
             }
@@ -543,29 +648,47 @@ struct GuideOverlay: View {
     }
 }
 
-/// The crop tool: the whole turned photo, the kept part clear and the rest dimmed,
-/// thirds inside. Corners and edges resize, the inside moves; with a ratio set,
-/// resizing keeps it. Everything is in fractions of the photo, as `Crop` is.
-struct CropEditor: View {
+/// 变换 on the photo itself: the whole turned photo, straightened by the angle
+/// and grown to fill its frame as it will be written, the kept part clear and
+/// the rest dimmed, thirds inside. Corners and edges resize the crop and the
+/// inside moves it, keeping the ratio when one is set; dragging anywhere outside
+/// the crop turns the photo about its centre, settling on multiples of 45°.
+/// Everything is in fractions of the frame, as `Crop` is.
+struct TransformEditor: View {
+    /// Turned and flipped, neither straightened nor cropped.
     let image: NSImage
-    @Binding var crop: ColorGrade.Crop
+    @Binding var grade: ColorGrade
     /// Width over height in pixels, or nil for free.
     let ratio: CGFloat?
+    /// Room kept around the photo, so there is always somewhere outside it to turn it from.
+    let inset: EdgeInsets
     @State private var grip: Grip?
     @State private var start = ColorGrade.Crop.full
-    enum Grip { case move,left,right,top,bottom,topLeft,topRight,bottomLeft,bottomRight }
+    @State private var startAngle = 0.0
+    enum Grip { case move,rotate,left,right,top,bottom,topLeft,topRight,bottomLeft,bottomRight }
     private static let minimum = 0.05
+    /// How close, in degrees, a turn has to come to a multiple of 45° to settle on it.
+    private static let snap = 2.0
     var body: some View {
         GeometryReader { proxy in
-            let box = Self.fitted(image.size,in:proxy.size)
+            let space = CGSize(width:max(1,proxy.size.width - inset.leading - inset.trailing),
+                               height:max(1,proxy.size.height - inset.top - inset.bottom))
+            let box = Self.fitted(image.size,in:space)
+            let origin = CGPoint(x:inset.leading + (space.width - box.width) / 2,y:inset.top + (space.height - box.height) / 2)
+            let crop = grade.crop
             let rect = CGRect(x:crop.x * box.width,y:crop.y * box.height,width:crop.width * box.width,height:crop.height * box.height)
+            let grown = ColorGrade.straightenScale(angle:grade.angle,aspect:box.width / max(1,box.height))
             ZStack(alignment:.topLeading) {
                 Image(nsImage:image).resizable().interpolation(.high)
+                    .frame(width:box.width,height:box.height)
+                    .scaleEffect(grown).rotationEffect(.degrees(grade.angle))
+                    .frame(width:box.width,height:box.height).clipped()
                 Path { path in
                     path.addRect(CGRect(origin:.zero,size:box))
                     path.addRect(rect)
                 }.fill(Color.black.opacity(0.55),style:FillStyle(eoFill:true))
-                GuideOverlay().frame(width:rect.width,height:rect.height).offset(x:rect.minX,y:rect.minY)
+                GuideOverlay(divisions:grip == .rotate ? 9 : 3)
+                    .frame(width:rect.width,height:rect.height).offset(x:rect.minX,y:rect.minY)
                 Rectangle().strokeBorder(.white,lineWidth:1.5)
                     .frame(width:rect.width,height:rect.height).offset(x:rect.minX,y:rect.minY)
                 ForEach(Array(Self.handles(rect).enumerated()),id:\.offset) { _,point in
@@ -575,16 +698,40 @@ struct CropEditor: View {
                 }
             }
             .frame(width:box.width,height:box.height)
+            .offset(x:origin.x,y:origin.y)
+            .frame(width:proxy.size.width,height:proxy.size.height,alignment:.topLeading)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance:0).onChanged { value in
-                if grip == nil { grip = Self.grip(at:value.startLocation,in:rect); start = crop }
+                let local = CGPoint(x:value.startLocation.x - origin.x,y:value.startLocation.y - origin.y)
+                if grip == nil { grip = Self.grip(at:local,in:rect) ?? .rotate; start = grade.crop; startAngle = grade.angle }
                 guard let grip else { return }
-                crop = resized(start,grip,dx:value.translation.width / box.width,dy:value.translation.height / box.height,
-                               photo:box.width / max(1,box.height))
+                if grip == .rotate {
+                    let centre = CGPoint(x:origin.x + box.width / 2,y:origin.y + box.height / 2)
+                    // y grows downwards, so a growing angle is clockwise, as `angle` is.
+                    let from = atan2(value.startLocation.y - centre.y,value.startLocation.x - centre.x)
+                    let to = atan2(value.location.y - centre.y,value.location.x - centre.x)
+                    var turn = Double(to - from) * 180 / .pi
+                    if turn > 180 { turn -= 360 } else if turn < -180 { turn += 360 }
+                    let angle = Self.settled(startAngle + turn)
+                    if angle != grade.angle,angle.truncatingRemainder(dividingBy:45) == 0 {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)
+                    }
+                    grade.angle = angle
+                } else {
+                    grade.crop = resized(start,grip,dx:value.translation.width / box.width,dy:value.translation.height / box.height,
+                                         photo:box.width / max(1,box.height))
+                }
             }.onEnded { _ in grip = nil })
-            .help("拖动四角或四边调整裁剪，拖动内部移动；Esc 结束裁剪")
-            .position(x:proxy.size.width / 2,y:proxy.size.height / 2)
+            .help("拖动四角或四边调整裁剪，拖动内部移动；在裁剪框外拖动旋转，靠近 45° 的整数倍时吸附；Esc 完成")
         }
+    }
+    /// Inside the range, a tenth of a degree at a time, and on a multiple of 45°
+    /// once close enough to one.
+    static func settled(_ angle: Double) -> Double {
+        let clamped = min(ColorGrade.angleRange.upperBound,max(ColorGrade.angleRange.lowerBound,angle))
+        let nearest = (clamped / 45).rounded() * 45
+        if abs(clamped - nearest) < snap { return nearest == 0 ? 0 : nearest }
+        return (clamped * 10).rounded() / 10
     }
     private static func handles(_ r: CGRect) -> [CGPoint] {
         [CGPoint(x:r.minX,y:r.minY),CGPoint(x:r.midX,y:r.minY),CGPoint(x:r.maxX,y:r.minY),CGPoint(x:r.maxX,y:r.midY),

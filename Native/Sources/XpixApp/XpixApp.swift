@@ -348,56 +348,32 @@ struct LibraryView: View {
             }
             // Editing sits in the middle, apart from 导出: it is a place to go,
             // not something done to the selection. Empty while exporting.
-            // The middle: 编辑 while browsing. While editing, two groups — the
-            // photo's geometry (裁剪, 旋转, 镜像), then how it is looked at (对比,
-            // 参考线, 曝光警告). 返回 is how editing ends.
+            // While editing, two buttons: 变换, which puts the crop, the turns and
+            // the mirror over the photo itself, and 显示, how the edit is looked
+            // at (对比, 参考线, 曝光警告). 返回 is how editing ends.
             if model.editing {
                 ToolbarItemGroup(placement:.principal) {
-                    // The button starts and ends cropping; its menu picks the ratio.
-                    Menu {
-                        Picker("裁剪比例",selection:$model.cropAspect) {
-                            ForEach(CropAspect.allCases) { aspect in Text(aspect.title).tag(aspect) }
-                        }.pickerStyle(.inline).labelsHidden()
-                        Divider()
-                        Toggle("竖向",isOn:$model.cropPortrait)
-                            .disabled(model.cropAspect == .free || model.cropAspect == .original || model.cropAspect == .square)
-                        Button("还原裁剪") { model.resetCrop() }.disabled(model.grade.crop == .full)
-                    } label: {
-                        Label("裁剪",systemImage:"crop")
-                    } primaryAction: {
-                        model.editCropping.toggle()
+                    Toggle(isOn:$model.editTransforming.animation(.snappy(duration:0.2))) {
+                        Label("变换",systemImage:"crop.rotate")
                     }
-                    .foregroundStyle(model.editCropping ? Color.accentColor : Color.primary)
-                    .help(model.editCropping ? "结束裁剪 Esc" : "裁剪；点箭头选择宽高比")
-                    .accessibilityLabel("裁剪")
-                    Button { model.rotateEdit(clockwise:false) } label: { Label("逆时针旋转",systemImage:"rotate.left") }
-                        .help("逆时针旋转 90°").accessibilityLabel("逆时针旋转")
-                    Button { model.rotateEdit(clockwise:true) } label: { Label("顺时针旋转",systemImage:"rotate.right") }
-                        .help("顺时针旋转 90°").accessibilityLabel("顺时针旋转")
-                    Button { model.mirrorEdit() } label: {
-                        Label("镜像",systemImage:"arrow.left.and.right.righttriangle.left.righttriangle.right")
-                    }
-                    .help("水平镜像").accessibilityLabel("镜像")
-                }
-                if #available(macOS 26.0, *) { ToolbarSpacer(.fixed,placement:.principal) }
-                ToolbarItemGroup(placement:.principal) {
+                    .toggleStyle(.button)
+                    .help(model.editTransforming ? "完成变换 Esc" : "变换：裁剪、旋转与镜像")
+                    .accessibilityLabel("变换")
                     Menu {
                         Picker("对比方式",selection:$model.editComparison) {
                             ForEach(EditComparison.allCases) { mode in
                                 Label(mode.title,systemImage:mode.symbol).tag(mode)
                             }
                         }.pickerStyle(.inline).labelsHidden()
+                        Divider()
+                        Toggle(isOn:$model.editGuides) { Label("参考线",systemImage:"grid") }
+                        Toggle(isOn:$model.editClipWarning) { Label("曝光警告",systemImage:"exclamationmark.triangle") }
                     } label: {
-                        Label("对比",systemImage:"rectangle.lefthalf.filled")
+                        Label("显示",systemImage:model.editComparison == .off ? "eye" : model.editComparison.symbol)
                     }
-                    .help("对比修改前后：左右并排，或在一张图上分割显示")
-                    .accessibilityLabel("对比")
-                    Toggle(isOn:$model.editGuides) { Label("参考线",systemImage:"grid") }
-                        .toggleStyle(.button)
-                        .help("在照片上显示三分参考线").accessibilityLabel("参考线")
-                    Toggle(isOn:$model.editClipWarning) { Label("曝光警告",systemImage:"exclamationmark.triangle") }
-                        .toggleStyle(.button)
-                        .help("红色标出高光溢出，蓝色标出暗部溢出").accessibilityLabel("曝光警告")
+                    .disabled(model.editTransforming)
+                    .help("对比修改前后、三分参考线、高光与暗部溢出警告")
+                    .accessibilityLabel("显示")
                 }
             } else {
                 ToolbarItem(placement:.principal) {
