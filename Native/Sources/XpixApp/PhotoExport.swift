@@ -298,10 +298,8 @@ struct ExportDrawer: View {
                 .lineLimit(1).truncationMode(.middle)
                 .help(model.exportDestination?.path ?? "未选择导出目录")
         }
-        .font(.caption).foregroundStyle(.secondary).controlSize(.small)
-        .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
-        .glassBar(Capsule())
-        .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
+        .foregroundStyle(.secondary)
+        .secondaryToolPanel(compact:true,maximumWidth:nil)
     }
     /// The content area, and like the content area it is the photo that fills it.
     private var preview: some View {

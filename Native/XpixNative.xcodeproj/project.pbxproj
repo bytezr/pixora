@@ -17,9 +17,11 @@
 		A2435444FDEFC1425A9FEBCF /* PhotoGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 077A4487FEF2CE35CD54224E /* PhotoGrid.swift */; };
 		A748A57DC0E7989224F1E970 /* XpixCore in Frameworks */ = {isa = PBXBuildFile; productRef = A4CE66E6858D1EA764D5C1B5 /* XpixCore */; };
 		AB9FC6C1B0A3222E5F3B346F /* PhotoExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6744B66D732C36A9848C6C0 /* PhotoExport.swift */; };
+		BC357BD19F5AA62AF46FC135 /* MaskControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C382244AFF27E346890603 /* MaskControls.swift */; };
 		BE60C84F6CE4B7FCC22408CC /* PhotoLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = 2EB3C4F9E86EA0A2CAF587AD /* PhotoLibrary */; };
 		C2A4AD065132FED165827CD1 /* HistogramPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A317490BE44D991AC2A2BA3F /* HistogramPanel.swift */; };
 		CB269B809BEC3ACAACBD8B11 /* NavigatorChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */; };
+		D032633D2DD2AD6F760EA695 /* EditHistoryCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = E323D866F2C4F80E2FC0F47B /* EditHistoryCommands.swift */; };
 		DC8B446466DDA8E293230D5C /* LibraryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A22B1810B20A5DE1CB215F3D /* LibraryModel.swift */; };
 		E4B6AFF6ECBF8C0BB0270DD2 /* PhotoInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 115532729915D3F5AB2BC507 /* PhotoInspector.swift */; };
 		EC5C52368C3ADF76CFFA15A1 /* XpixAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */; };
@@ -38,10 +40,12 @@
 		79978934A22A10C3F61046A6 /* xpix */ = {isa = PBXFileReference; lastKnownFileType = folder; name = xpix; path = ..; sourceTree = SOURCE_ROOT; };
 		9BDD66236F09BAE58FC1EFA3 /* PhotoCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoCommands.swift; sourceTree = "<group>"; };
 		A22B1810B20A5DE1CB215F3D /* LibraryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModel.swift; sourceTree = "<group>"; };
+		A2C382244AFF27E346890603 /* MaskControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaskControls.swift; sourceTree = "<group>"; };
 		A317490BE44D991AC2A2BA3F /* HistogramPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistogramPanel.swift; sourceTree = "<group>"; };
 		B8E10741A10DAE9971200314 /* Native */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Native; path = .; sourceTree = SOURCE_ROOT; };
 		CB1A765CB97C395280C35F80 /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
 		D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XpixAppDelegate.swift; sourceTree = "<group>"; };
+		E323D866F2C4F80E2FC0F47B /* EditHistoryCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditHistoryCommands.swift; sourceTree = "<group>"; };
 		E6744B66D732C36A9848C6C0 /* PhotoExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoExport.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -98,9 +102,11 @@
 			children = (
 				769C47886BF877F16A2CD235 /* CurveAdjustment.swift */,
 				0A2809C49CB288FB4C2AE45A /* EditDrawer.swift */,
+				E323D866F2C4F80E2FC0F47B /* EditHistoryCommands.swift */,
 				CB1A765CB97C395280C35F80 /* GalleryView.swift */,
 				A317490BE44D991AC2A2BA3F /* HistogramPanel.swift */,
 				A22B1810B20A5DE1CB215F3D /* LibraryModel.swift */,
+				A2C382244AFF27E346890603 /* MaskControls.swift */,
 				5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */,
 				9BDD66236F09BAE58FC1EFA3 /* PhotoCommands.swift */,
 				E6744B66D732C36A9848C6C0 /* PhotoExport.swift */,
@@ -193,9 +199,11 @@
 			files = (
 				6E81E9684146BD4220A35849 /* CurveAdjustment.swift in Sources */,
 				63E7366352E825AB48081B0B /* EditDrawer.swift in Sources */,
+				D032633D2DD2AD6F760EA695 /* EditHistoryCommands.swift in Sources */,
 				5BB370CCE116BA0679FBB708 /* GalleryView.swift in Sources */,
 				C2A4AD065132FED165827CD1 /* HistogramPanel.swift in Sources */,
 				DC8B446466DDA8E293230D5C /* LibraryModel.swift in Sources */,
+				BC357BD19F5AA62AF46FC135 /* MaskControls.swift in Sources */,
 				CB269B809BEC3ACAACBD8B11 /* NavigatorChrome.swift in Sources */,
 				657C58F1478CF0CE0062DF90 /* PhotoCommands.swift in Sources */,
 				AB9FC6C1B0A3222E5F3B346F /* PhotoExport.swift in Sources */,

@@ -43,6 +43,36 @@ extension View {
     func glassBar<S: Shape>(_ shape: S) -> some View { modifier(GlassBackground(shape:shape)) }
 }
 
+/// Shared chrome for secondary operations, whether a single row or an expanded tool panel.
+private struct SecondaryToolPanel: ViewModifier {
+    var compact: Bool
+    var maximumWidth: CGFloat?
+    func body(content: Content) -> some View {
+        content
+            .font(.caption).controlSize(.small).buttonStyle(.borderless)
+            .padding(.horizontal,16).padding(.vertical,compact ? 0 : 16)
+            .frame(height:compact ? ChromeMetrics.markingHeight : nil)
+            .frame(maxWidth:maximumWidth ?? .infinity)
+            .glassBar(RoundedRectangle(cornerRadius:16))
+            .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
+    }
+}
+
+extension View {
+    func secondaryToolPanel(compact: Bool = false,maximumWidth: CGFloat? = 760) -> some View {
+        modifier(SecondaryToolPanel(compact:compact,maximumWidth:maximumWidth))
+    }
+}
+
+struct SecondaryToolDoneButton: View {
+    let title: String
+    var action: () -> Void
+    var body: some View {
+        Button(action:action) { Label("完成",systemImage:"checkmark").foregroundStyle(Color.accentColor) }
+            .help("\(title) Esc").accessibilityLabel(title)
+    }
+}
+
 struct SystemFolderIcon: View {
     let path: String
     @State private var image: NSImage?

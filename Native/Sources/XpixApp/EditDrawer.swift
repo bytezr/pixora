@@ -20,6 +20,11 @@ actor PhotoEditService {
     /// editing. Export uses it too, so an edit carried into the export drawer comes
     /// out of it exactly as it went in.
     static func edited(_ asset: Asset,grade: ColorGrade,pipeline: Pipeline) throws -> ImageDocument {
+        var document = try source(asset,pipeline:pipeline)
+        document.image = try grade.apply(to:document.image)
+        return document
+    }
+    static func source(_ asset: Asset,pipeline: Pipeline) throws -> ImageDocument {
         var options = RAWOptions()
         options.rendering = .standard
         var document = try pipeline.open(asset.url,raw:options)
@@ -30,7 +35,6 @@ actor PhotoEditService {
             else { throw XpixError("RAW 渲染失败") }
             document.image = CIImage(cgImage:ThumbnailService.trimBlackEdges(full))
         }
-        document.image = try grade.apply(to:document.image)
         return document
     }
     /// Beside the original, `_edit` added; a second save does not overwrite the first.
@@ -79,6 +83,24 @@ actor EditRenderer {
         source = CIImage(cgImage:cached)
         scale = originalLongEdge > 0 ? min(long,Self.limit) / originalLongEdge : 1
         return scale
+    }
+    private let pipeline = Pipeline()
+    func loadAsset(_ asset: Asset) throws -> (image: CGImage, scale: CGFloat, sourceSize: CGSize) {
+        let document = try PhotoEditService.source(asset,pipeline:pipeline)
+        let size = document.image.extent.size
+        let factor = min(1,4096 / max(size.width,size.height))
+        let proxy = document.image.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
+        guard let image = context.createCGImage(proxy,from:proxy.extent,format:.RGBAh,
+                                                colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
+        else { throw XpixError("无法读取编辑预览") }
+        let scale = load(image,originalLongEdge:max(size.width,size.height))
+        return (image,scale,size)
+    }
+    func analysisImage() -> CGImage? {
+        guard let source else { return nil }
+        let factor = min(1,1536 / max(source.extent.width,source.extent.height))
+        let proxy = source.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
+        return context.createCGImage(proxy,from:proxy.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
     }
     /// Part of the finished photo, sharper than the preview has it: what the photo
     /// is zoomed into. Rendered from the image as loaded, and only the part asked
@@ -132,6 +154,7 @@ actor EditRenderer {
         /// nor cropped — the transform tool draws those itself.
         var cropped: Bool
         var warning: Bool
+        var selectedMask: UUID? = nil
     }
     struct Result {
         var asset: String?
@@ -141,6 +164,7 @@ actor EditRenderer {
         /// elsewhere; drawn over the preview, never into it.
         var warning: CGImage?
         var histogram: Histogram?
+        var mask: CGImage?
     }
     /// The preview, and the histogram of what it shows, counted off the rendered
     /// preview itself. A second, small rendering for it ran the whole filter graph
@@ -153,8 +177,16 @@ actor EditRenderer {
         else { return nil }
         guard !Task.isCancelled else { return nil }
         let warning = request.warning ? clipping(preview) : nil
+        var overlay: CGImage?
+        if let selected = request.grade.masks.first(where:{ $0.id == request.selectedMask }),
+           let mask = try? request.grade.maskImage(selected,sourceSize:source.extent.size,cropped:request.cropped) {
+            let tint = mask.applyingFilter("CIColorMatrix",parameters:[
+                "inputRVector":CIVector(x:0.5,y:0,z:0,w:0), "inputGVector":CIVector(x:0,y:0,z:0,w:0),
+                "inputBVector":CIVector(x:0,y:0,z:0,w:0), "inputAVector":CIVector(x:0.5,y:0,z:0,w:0)])
+            overlay = context.createCGImage(tint,from:tint.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
+        }
         return Result(asset:request.asset,preview:preview,cropped:request.cropped,warning:warning,
-                      histogram:try? HistogramService.count(preview,maxDimension:640))
+                      histogram:try? HistogramService.count(preview,maxDimension:640),mask:overlay)
     }
     /// 修改前: the same turns, flip and crop, no grading, so it lines up with 修改后.
     func renderBefore(_ grade: ColorGrade) -> CGImage? {
@@ -203,6 +235,24 @@ struct EditDrawer: View {
     @State private var renderedImage: NSImage?
     @State private var renderedID: String?
     private var rendered: NSImage? { renderedID == model.editingAsset?.id ? renderedImage : nil }
+    @State private var selectedMask: UUID?
+    @State private var maskOverlay: NSImage?
+    @State private var sourceSize: CGSize = .zero
+    @State private var maskTool: ManualMaskTool = .brush
+    @State private var maskErasing = false
+    @State private var brushSize: Double = 8
+    @State private var smartTolerance: Float = 35
+    @State private var maskSelectionTask: Task<Void,Never>?
+    @State private var maskRequestID: UUID?
+    @State private var history = EditHistory()
+    @State private var historyActions = EditHistoryActions()
+    @State private var eraserHardness: Float = 60
+    @State private var eraserStrength: Float = 100
+    @State private var showMask = true
+    @State private var maskBusy = false
+    @State private var maskDrawing = false
+    @State private var secondaryPanelHeight: CGFloat = 0
+    private let maskService = PhotoMaskService()
     @State private var ready = false
     @State private var renderRequests: AsyncStream<EditRenderer.Request>.Continuation?
     /// Whether `rendered` is the finished photo or the whole one 变换 shows.
@@ -268,9 +318,28 @@ struct EditDrawer: View {
         // Esc leaves 变换 first, then the drawer.
         .background(EscapeToClose {
             if model.editTransforming { withAnimation(.snappy(duration:0.2)) { model.editTransforming = false } }
+            else if model.editMasking { model.editMasking = false }
             else { model.closeEdit() }
         })
         .task(id:model.editingAsset?.id) { await load() }
+        .focusedSceneValue(\.photoEditHistory,historyActions)
+        .onAppear { syncHistoryActions() }
+        .onChange(of:model.grade) { _,grade in
+            guard ready else { return }
+            history.record(grade:grade,selectedMask:selectedMask,time:Date.timeIntervalSinceReferenceDate)
+            syncHistoryActions()
+        }
+        .onChange(of:selectedMask) { _,selected in
+            if history.current.grade == model.grade { history.select(selected) }
+        }
+        .onChange(of:maskBusy) { _,_ in syncHistoryActions() }
+        .onChange(of:model.editBusy) { _,_ in syncHistoryActions() }
+        .onDisappear {
+            cancelMaskSelection()
+            historyActions.undoAction = nil; historyActions.redoAction = nil
+            historyActions.canUndo = false; historyActions.canRedo = false
+            if ready,let asset = model.editingAsset { model.persistEdit(model.grade,asset:asset) }
+        }
         // One in-flight render and one pending value. Continuous dragging still
         // publishes completed frames, without building a queue of obsolete edits.
         .task(id:ready) {
@@ -285,6 +354,18 @@ struct EditDrawer: View {
             }
         }
         .onChange(of:request) { _, request in renderRequests?.yield(request) }
+        .task(id:PersistenceKey(asset:model.editingAsset?.id,grade:model.grade,ready:ready)) {
+            guard ready,let asset = model.editingAsset else { return }
+            let grade = model.grade
+            try? await Task.sleep(for:.milliseconds(400))
+            guard !Task.isCancelled else { return }
+            model.persistEdit(grade,asset:asset)
+        }
+        .onChange(of:model.editMasking) { _,active in
+            if active { model.editTransforming = false; model.editComparison = .off }
+            else { cancelMaskSelection() }
+        }
+        .onChange(of:model.editTransforming) { _,active in if active { model.editMasking = false } }
         // A newer request cancels the one in flight, so while a slider moves no
         // detail is rendered only to be thrown away; the preview carries it.
         .task(id:detailRequest) {
@@ -298,16 +379,24 @@ struct EditDrawer: View {
         }
         // Zoom belongs to one photo, looked at plainly.
         .onChange(of:model.editingAsset?.id) { _,_ in resetZoom() }
-        .onChange(of:model.editComparison) { _,_ in resetZoom() }
+        .onChange(of:model.editComparison) { _,mode in
+            resetZoom()
+            if mode != .off { model.editMasking = false }
+        }
         .onChange(of:model.editTransforming) { _,_ in resetZoom() }
         .task(id:BeforeKey(ready:ready,geometry:model.grade.geometryOnly,shown:model.editComparison != .off)) {
             guard ready,model.editComparison != .off,model.grade.hasGeometry else { before = nil; return }
             before = await renderer.renderBefore(model.grade).map(image)
         }
     }
+    private struct PersistenceKey: Equatable { var asset: String?; var grade: ColorGrade; var ready: Bool }
     private func load() async {
         guard let asset = model.editingAsset else { return }
         ready = false
+        cancelMaskSelection()
+        selectedMask = nil; maskOverlay = nil; sourceSize = .zero
+        await model.restoreEdit(asset)
+        guard !Task.isCancelled,model.editingAsset?.id == asset.id else { return }
         // Switching from the filmstrip: the new photo from memory at once, rather
         // than the one just left staying up until it has loaded.
         original = Self.cachedImage(model) ?? original
@@ -316,10 +405,96 @@ struct EditDrawer: View {
             let url = asset.url
             asShotKelvin = await Task.detached { CIRAWFilter(imageURL:url).map { Double($0.neutralTemperature) } }.value
         }
-        guard let cg = try? await model.thumbnails.image(for:asset,pixels:4096,urgent:true),!Task.isCancelled else { return }
-        original = image(cg)
-        previewScale = await renderer.load(cg,originalLongEdge:CGFloat(max(asset.metadata.width,asset.metadata.height)))
-        if !Task.isCancelled { ready = true }
+        do {
+            let loaded = try await renderer.loadAsset(asset)
+            guard !Task.isCancelled,model.editingAsset?.id == asset.id else { return }
+            original = image(loaded.image); previewScale = loaded.scale; sourceSize = loaded.sourceSize
+            selectedMask = model.grade.masks.first?.id
+            history.reset(grade:model.grade,selectedMask:selectedMask)
+            ready = true
+            syncHistoryActions()
+        } catch { if !Task.isCancelled { model.editStatus = error.localizedDescription } }
+    }
+    private func appendStroke(_ stroke: MaskStroke) {
+        guard let index = model.grade.masks.firstIndex(where:{ $0.id == selectedMask }) else { return }
+        model.grade.masks[index].appendSelection(stroke)
+    }
+    private func smartBrushSelection(_ points: [MaskPoint],_ erasing: Bool) {
+        recognizedBrushSelection(points,erasing,ai:false)
+    }
+    private func aiBrushSelection(_ points: [MaskPoint],_ erasing: Bool) {
+        recognizedBrushSelection(points,erasing,ai:true)
+    }
+    private func cancelMaskSelection() {
+        maskSelectionTask?.cancel(); maskSelectionTask = nil
+        maskRequestID = nil; maskBusy = false
+    }
+    private func startMaskSelection(_ operation: @escaping (CGImage) async throws -> Void) {
+        guard ready,!maskBusy,let asset = model.editingAsset else { return }
+        let requestID = UUID()
+        maskRequestID = requestID; maskBusy = true
+        model.editStatus = ""
+        maskSelectionTask = Task {
+            defer {
+                if maskRequestID == requestID { maskBusy = false; maskRequestID = nil; maskSelectionTask = nil }
+            }
+            do {
+                guard let cg = await renderer.analysisImage() else { return }
+                try Task.checkCancellation()
+                guard maskRequestID == requestID,model.editingAsset?.id == asset.id,model.editing,model.editMasking else { return }
+                try await operation(cg)
+            } catch is CancellationError {
+                // Vision may finish its current inference, but cancelled work never reaches the document.
+            } catch {
+                if maskRequestID == requestID,model.editingAsset?.id == asset.id,model.editing,model.editMasking {
+                    model.editStatus = error.localizedDescription
+                }
+            }
+        }
+    }
+    private func recognizedBrushSelection(_ points: [MaskPoint],_ erasing: Bool,ai: Bool) {
+        guard let asset = model.editingAsset,let id = selectedMask else { return }
+        let tolerance = smartTolerance
+        startMaskSelection { cg in
+            let path = points.map { CGPoint(x:$0.x,y:$0.y) }
+            let png: Data
+            if ai { png = try await maskService.aiBrush(for:cg,path:path) }
+            else { png = try await maskService.smartBrush(for:cg,seeds:path,tolerance:tolerance) }
+            try Task.checkCancellation()
+            guard model.editingAsset?.id == asset.id,model.editing,model.editMasking,selectedMask == id,
+                  let index = model.grade.masks.firstIndex(where:{ $0.id == id }) else { return }
+            model.grade.masks[index].appendSelection(MaskStroke(erasing:erasing,rasterPNG:png))
+        }
+    }
+    private func createSmartMask(_ kind: PhotoMaskService.Kind) {
+        guard let asset = model.editingAsset else { return }
+        startMaskSelection { cg in
+            let selections = try await maskService.selections(for:cg,kind:kind)
+            try Task.checkCancellation()
+            guard model.editingAsset?.id == asset.id,model.editing,model.editMasking else { return }
+            let created = selections.map { selection in
+                var mask = LocalMask(name:selection.name,basePNG:selection.png)
+                mask.inverted = kind == .background
+                return mask
+            }
+            guard !created.isEmpty else { return }
+            selectedMask = kind.hasCombinedLayer ? created.first?.id : created.last?.id
+            model.grade.masks.append(contentsOf:created)
+        }
+    }
+    private func syncHistoryActions() {
+        historyActions.canUndo = ready && !maskBusy && !model.editBusy && history.canUndo
+        historyActions.canRedo = ready && !maskBusy && !model.editBusy && history.canRedo
+        historyActions.undoAction = { restoreHistory(redo:false) }
+        historyActions.redoAction = { restoreHistory(redo:true) }
+    }
+    private func restoreHistory(redo: Bool) {
+        guard ready,!maskBusy,!model.editBusy else { return }
+        guard let snapshot = redo ? history.redo() : history.undo() else { return }
+        model.grade = snapshot.grade
+        selectedMask = snapshot.selectedMask.flatMap { id in snapshot.grade.masks.contains { $0.id == id } ? id : nil }
+        model.editStatus = ""
+        syncHistoryActions()
     }
     private var request: EditRenderer.Request {
         var grade = model.grade
@@ -327,7 +502,7 @@ struct EditDrawer: View {
         // them is not a new render; only a turn or the mirror is.
         if model.editTransforming { grade.angle = 0; grade.crop = .full }
         return EditRenderer.Request(asset:model.editingAsset?.id,grade:grade,cropped:!model.editTransforming,
-                                    warning:model.editClipWarning)
+                                    warning:model.editClipWarning,selectedMask:model.editMasking && showMask ? selectedMask : nil)
     }
     private struct BeforeKey: Equatable { var ready: Bool; var geometry: ColorGrade; var shown: Bool }
     private func render(_ request: EditRenderer.Request) async {
@@ -340,6 +515,7 @@ struct EditDrawer: View {
         renderedCropped = result.cropped
         // The export drawer starts from this frame when the edit is carried into it.
         if result.cropped { model.editPreview = result.preview }
+        maskOverlay = result.mask.map(image)
         warning = result.warning.map(image)
         model.editHistogram = result.histogram
     }
@@ -376,7 +552,7 @@ struct EditDrawer: View {
                         TransformEditor(image:rendered,grade:$model.grade,
                                         ratio:model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
                                                                      portrait:model.cropPortrait),
-                                        inset:EdgeInsets(top:ChromeMetrics.top + ChromeMetrics.margin,leading:28,bottom:28,trailing:28))
+                                        inset:EdgeInsets(top:max(ChromeMetrics.top,secondaryPanelHeight) + ChromeMetrics.margin,leading:28,bottom:28,trailing:28))
                             .accessibilityLabel(model.editingAsset?.name ?? "照片")
                     } else {
                         ProgressView()
@@ -387,13 +563,21 @@ struct EditDrawer: View {
                         case .off:
                             ZoomablePhoto(image:after,detail:currentDetail,
                                           originalWidth:after.size.width / max(previewScale,1e-6),
-                                          zoom:$zoom,pan:$pan,wantDetail:wantDetail) { frame in
+                                          zoom:$zoom,pan:$pan,wantDetail:wantDetail,allowsPanning:!model.editMasking) { frame in
                                 if model.editClipWarning,let warning {
                                     Image(nsImage:warning).resizable().interpolation(.none).allowsHitTesting(false)
                                         .frame(width:frame.width,height:frame.height)
                                         .position(x:frame.midX,y:frame.midY)
                                 }
                                 if model.editGuides { GuideOverlay(frame:frame) }
+                                if model.editMasking,ready,selectedMask != nil {
+                                    ManualMaskCanvas(frame:frame,overlay:maskOverlay,tool:maskTool,brushSize:brushSize,
+                                                     sourceSize:sourceSize,grade:model.grade,erasing:maskErasing,
+                                                     eraserHardness:eraserHardness,eraserStrength:eraserStrength,
+                                                     commit:appendStroke,drawingChanged:{ maskDrawing = $0 },
+                                                     smartSelection:smartBrushSelection,aiSelection:aiBrushSelection)
+                                        .disabled(maskBusy)
+                                }
                             }
                         case .sideBySide:
                             HStack(spacing:ChromeMetrics.margin) {
@@ -415,10 +599,31 @@ struct EditDrawer: View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .overlay(alignment:.top) {
             if model.editTransforming {
-                GlassGroup(spacing:0) { transformBar }
+                GlassGroup(spacing:0) {
+                    transformBar.secondaryToolPanel()
+                        .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { secondaryPanelHeight = $0 }
+                }
                     .transition(.move(edge:.top).combined(with:.opacity))
+            } else if model.editMasking {
+                GlassGroup(spacing:0) {
+                    MaskControls(masks:$model.grade.masks,selected:$selectedMask,
+                                 tool:$maskTool,erasing:$maskErasing,tolerance:$smartTolerance,brushSize:$brushSize,
+                                 eraserHardness:$eraserHardness,eraserStrength:$eraserStrength,showOverlay:$showMask,
+                                 busy:maskBusy,canUndo:historyActions.canUndo,canRedo:historyActions.canRedo,
+                                 undo:{ restoreHistory(redo:false) },redo:{ restoreHistory(redo:true) },createSmart:createSmartMask,
+                                 finish:{ withAnimation(.snappy(duration:0.2)) { model.editMasking = false } })
+                        .secondaryToolPanel()
+                        .disabled(model.editBusy || !ready)
+                }
+                .opacity(maskDrawing ? 0 : 1)
+                .allowsHitTesting(!maskDrawing)
+                .accessibilityHidden(maskDrawing)
+                .animation(.easeInOut(duration:0.15),value:maskDrawing)
+                .transition(.move(edge:.top).combined(with:.opacity))
             }
         }
+        .animation(.snappy(duration:0.2),value:model.editMasking)
+        .animation(.snappy(duration:0.2),value:model.editTransforming)
         // A new ratio re-frames the crop: the largest of that shape, centred.
         .onChange(of:[model.cropAspect.rawValue,String(model.cropPortrait)]) { _,_ in fitCropToAspect() }
     }
@@ -426,9 +631,26 @@ struct EditDrawer: View {
     /// drawer's bar floats: the crop's ratio, the quarter turns and the mirror,
     /// the angle, and the way back.
     private var transformBar: some View {
-        let angle = Binding<Float>(get:{ Float(model.grade.angle) },
-                                   set:{ model.grade.angle = min(45,max(-45,Double($0))) })
-        return HStack(spacing:14) {
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:12) {
+                Label("变换",systemImage:"crop.rotate").fontWeight(.semibold)
+                Spacer(minLength:0)
+                Button { model.resetTransform() } label: { Label("还原",systemImage:"arrow.uturn.backward") }
+                    .disabled(model.grade.quarterTurns == 0 && !model.grade.mirrored && model.grade.angle == 0
+                              && model.grade.crop == .full && model.cropAspect == .free)
+                    .help("撤销旋转、镜像与裁剪")
+                SecondaryToolDoneButton(title:"完成变换") {
+                    withAnimation(.snappy(duration:0.2)) { model.editTransforming = false }
+                }
+            }
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:16) { transformGeometryControls; transformAngleControls }
+                VStack(alignment:.leading,spacing:12) { transformGeometryControls; transformAngleControls }
+            }
+        }.disabled(model.editBusy)
+    }
+    private var transformGeometryControls: some View {
+        HStack(spacing:12) {
             Menu {
                 Picker("裁剪比例",selection:$model.cropAspect) {
                     ForEach(CropAspect.allCases) { aspect in Text(aspect.title).tag(aspect) }
@@ -442,40 +664,28 @@ struct EditDrawer: View {
             }
             .menuStyle(.borderlessButton).fixedSize()
             .help("裁剪比例").accessibilityLabel("裁剪比例")
-            HStack(spacing:2) {
+            HStack(spacing:4) {
                 barButton("rotate.left","逆时针旋转 90°") { model.rotateEdit(clockwise:false) }
                 barButton("rotate.right","顺时针旋转 90°") { model.rotateEdit(clockwise:true) }
                 barButton("arrow.left.and.right.righttriangle.left.righttriangle.right","水平镜像") { model.mirrorEdit() }
             }
-            HStack(spacing:6) {
-                Text("角度").foregroundStyle(.secondary)
-                ResetSlider(value:angle,range:-45...45,step:0.1,neutral:0)
-                    .frame(width:140)
-                    .help("拉直，双击归零；也可在裁剪框外拖动照片旋转")
-                    .accessibilityLabel("旋转角度")
-                Text(String(format:"%.1f°",model.grade.angle == 0 ? 0 : model.grade.angle))
-                    .monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width:44,alignment:.trailing)
-                    .onTapGesture(count:2) { model.grade.angle = 0 }
-                    .help("双击归零")
-            }
-            Spacer(minLength:8)
-            Button("还原") { model.resetTransform() }
-                .disabled(model.grade.quarterTurns == 0 && !model.grade.mirrored && model.grade.angle == 0
-                          && model.grade.crop == .full && model.cropAspect == .free)
-                .help("撤销旋转、镜像与裁剪")
-            Button {
-                withAnimation(.snappy(duration:0.2)) { model.editTransforming = false }
-            } label: {
-                Label("完成",systemImage:"checkmark").foregroundStyle(Color.accentColor)
-            }
-            .help("完成变换 Esc").accessibilityLabel("完成变换")
         }
-        .font(.caption).controlSize(.small).buttonStyle(.borderless)
-        .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
-        .glassBar(Capsule())
-        .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
-        .disabled(model.editBusy)
+    }
+    private var transformAngleControls: some View {
+        let angle = Binding<Float>(get:{ Float(model.grade.angle) },
+                                   set:{ model.grade.angle = min(45,max(-45,Double($0))) })
+        return HStack(spacing:8) {
+            Text("角度").foregroundStyle(.secondary)
+            ResetSlider(value:angle,range:-45...45,step:0.1,neutral:0)
+                .frame(width:140)
+                .help("拉直，双击归零；也可在裁剪框外拖动照片旋转")
+                .accessibilityLabel("旋转角度")
+            Text(String(format:"%.1f°",model.grade.angle == 0 ? 0 : model.grade.angle))
+                .monospacedDigit().foregroundStyle(.secondary)
+                .frame(width:44,alignment:.trailing)
+                .onTapGesture(count:2) { model.grade.angle = 0 }
+                .help("双击归零")
+        }
     }
     /// The detail, once it is of the photo as it now stands: a slider moved since
     /// would put the old colours over the new, so until it catches up the
@@ -531,106 +741,130 @@ struct EditDrawer: View {
             .background(.ultraThinMaterial,in:Capsule())
             .padding(6)
     }
+    private var selectedMaskExists: Bool { model.grade.masks.contains { $0.id == selectedMask } }
+    private var selectedMaskEnabled: Bool { model.grade.masks.first { $0.id == selectedMask }?.enabled == true }
+    /// One tool panel, targeting the global grade or the selected layer's full grade.
+    private var adjustmentGrade: Binding<ColorGrade> {
+        Binding(get:{
+            guard model.editMasking else { return model.grade }
+            return model.grade.masks.first { $0.id == selectedMask }?.adjustments ?? ColorGrade()
+        },set:{ value in
+            if model.editMasking {
+                guard let index = model.grade.masks.firstIndex(where:{ $0.id == selectedMask }) else { return }
+                model.grade.masks[index].adjustments = value
+            } else { model.grade = value }
+        })
+    }
     private var controls: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:10) {
-                section("影调",reset:{ $0.exposure = 0; $0.contrast = 0; $0.highlights = 0; $0.shadows = 0; $0.whites = 0; $0.blacks = 0 }) {
-                    row("曝光",$model.grade.exposure,in:-3...3,step:0.05) { String(format:"%+.2f EV",$0) }
-                    row("对比度",$model.grade.contrast,in:-100...100)
-                    row("高光",$model.grade.highlights,in:-100...100)
-                    row("阴影",$model.grade.shadows,in:-100...100)
-                    row("白色色阶",$model.grade.whites,in:-100...100)
-                    row("黑色色阶",$model.grade.blacks,in:-100...100)
-                }
-                section("白平衡",reset:{ $0.temperature = 0; $0.tint = 0 }) {
-                    // A RAW's colour temperature is its own, read from the file. A
-                    // JPEG's white balance is already baked into its colours, so,
-                    // as in Lightroom, it can only be shifted and is shown relative.
-                    if let base = asShotKelvin {
-                        // The slider is the Kelvin scale itself: the knob sits where
-                        // the photo's white balance is, as-shot where it was taken.
-                        let kelvin = Binding<Float>(
-                            get:{ Float(ColorGrade.kelvin(model.grade.temperature,base:base)) },
-                            // Kept inside what the grade accepts, for an as-shot value far
-                            // from the middle of the scale.
-                            set:{ model.grade.temperature = min(400,max(-400,ColorGrade.temperature(kelvin:Double($0),base:base))) })
-                        row("色温",kelvin,in:Self.kelvinRange,step:50,track:[.blue,.gray,.yellow],
-                            neutral:Float(base),alwaysFormat:true) { "\(Int(($0 / 10).rounded()) * 10) K" }
-                    } else {
-                        row("色温",$model.grade.temperature,in:-100...100,track:[.blue,.gray,.yellow])
-                    }
-                    row("色调",$model.grade.tint,in:-100...100,track:[.green,.gray,Color(red:0.85,green:0.2,blue:0.75)])
-                }
-                section("颜色",reset:{ $0.vibrance = 0; $0.saturation = 0 }) {
-                    row("自然饱和度",$model.grade.vibrance,in:-100...100)
-                    row("饱和度",$model.grade.saturation,in:-100...100)
-                }
-                section("效果",reset:{ $0.texture = 0; $0.clarity = 0; $0.dehaze = 0 }) {
-                    row("纹理",$model.grade.texture,in:-100...100)
-                    row("清晰度",$model.grade.clarity,in:-100...100)
-                    row("去雾",$model.grade.dehaze,in:-100...100)
-                }
-                section("颗粒",reset:{ $0.grain = 0; $0.grainSize = ColorGrade().grainSize; $0.grainType = ColorGrade().grainType }) {
-                    Picker("颗粒类型",selection:$model.grade.grainType) {
-                        ForEach(Self.grainTypes,id:\.0) { type,title,_ in Text(title).tag(type) }
-                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                        .help(Self.grainTypes.first { $0.0 == model.grade.grainType }?.2 ?? "")
-                    row("强度",$model.grade.grain,in:0...100) { String(format:"%.0f",$0) }
-                    row("颗粒度",$model.grade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
-                        .disabled(model.grade.grain == 0)
-                }
-                section("暗角",reset:{ $0.vignette = 0; $0.vignetteMidpoint = ColorGrade().vignetteMidpoint; $0.vignetteFeather = ColorGrade().vignetteFeather }) {
-                    row("数量",$model.grade.vignette,in:-100...100)
-                    row("中点",$model.grade.vignetteMidpoint,in:0...100,neutral:ColorGrade().vignetteMidpoint,alwaysFormat:true) { String(format:"%.0f",$0) }
-                        .disabled(model.grade.vignette == 0)
-                    row("羽化",$model.grade.vignetteFeather,in:0...100,neutral:ColorGrade().vignetteFeather,alwaysFormat:true) { String(format:"%.0f",$0) }
-                        .disabled(model.grade.vignette == 0)
-                }
-                section("细节",reset:{ $0.sharpness = 0; $0.noiseReduction = 0; $0.colorNoiseReduction = 0 }) {
-                    row("锐化",$model.grade.sharpness,in:0...100) { String(format:"%.0f",$0) }
-                    row("亮度降噪",$model.grade.noiseReduction,in:0...100) { String(format:"%.0f",$0) }
-                    row("色彩降噪",$model.grade.colorNoiseReduction,in:0...100) { String(format:"%.0f",$0) }
-                }
-                section("畸变矫正",reset:{ $0.distortion = 0 }) {
-                    // Positive straightens lines a wide lens bows outwards.
-                    row("扭曲度",$model.grade.distortion,in:-100...100)
-                }
-                section("曲线",reset:{ grade in
-                    for channel in ColorGrade.CurveChannel.allCases { grade[channel] = ColorGrade.CurvePoint.linear }
-                }) {
-                    CurveAdjustment(grade:$model.grade,histogram:model.editHistogram)
-                }
-                section("HSL",reset:{ $0.hsl = ColorGrade().hsl }) {
-                    hslBands
-                    let band = hslBand
-                    let hue = band.centre / 360
-                    row("色相",hsl(band,\.hue),in:-100...100,
-                        track:[Color(hue:(hue - 30 / 360 + 1).truncatingRemainder(dividingBy:1),saturation:0.8,brightness:0.9),
-                               Color(hue:hue,saturation:0.8,brightness:0.9),
-                               Color(hue:(hue + 30 / 360).truncatingRemainder(dividingBy:1),saturation:0.8,brightness:0.9)])
-                    row("饱和度",hsl(band,\.saturation),in:-100...100,
-                        track:[.gray,Color(hue:hue,saturation:0.9,brightness:0.9)])
-                    row("明亮度",hsl(band,\.luminance),in:-100...100,
-                        track:[.black,Color(hue:hue,saturation:0.8,brightness:0.8),.white])
-                }
-                section("色彩平衡",reset:{ $0.grading = ColorGrade().grading }) {
-                    Picker("色调范围",selection:$balanceRange) {
-                        ForEach(Self.ranges,id:\.0) { range,title in Text(title).tag(range) }
-                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                    grading(balanceRange,Self.ranges.first { $0.0 == balanceRange }?.1 ?? "")
-                }
-                HStack {
-                    Spacer()
-                    Button("全部重置") { model.grade = ColorGrade() }
-                        .disabled(model.grade.isNeutral).controlSize(.small)
-                }
+                adjustmentTools.disabled(model.editMasking && (!selectedMaskExists || !selectedMaskEnabled))
                 Text("调整只保存为参数，导出时才按原尺寸渲染，原图不变。")
                     .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal:false,vertical:true)
             }
             .padding(.horizontal,12).padding(.top,ChromeMetrics.gap).padding(.bottom,12)
-            .disabled(model.editBusy)
+            .disabled(model.editBusy || !ready)
         }
         .frame(width:300)
+    }
+    private var adjustmentTools: some View {
+        VStack(alignment:.leading,spacing:10) {
+            section("影调",reset:{ $0.exposure = 0; $0.contrast = 0; $0.highlights = 0; $0.shadows = 0; $0.whites = 0; $0.blacks = 0 }) {
+                row("曝光",adjustmentGrade.exposure,in:-3...3,step:0.05) { String(format:"%+.2f EV",$0) }
+                row("对比度",adjustmentGrade.contrast,in:-100...100)
+                row("高光",adjustmentGrade.highlights,in:-100...100)
+                row("阴影",adjustmentGrade.shadows,in:-100...100)
+                row("白色色阶",adjustmentGrade.whites,in:-100...100)
+                row("黑色色阶",adjustmentGrade.blacks,in:-100...100)
+            }
+            section("白平衡",reset:{ $0.temperature = 0; $0.tint = 0 }) {
+                // A RAW's colour temperature is its own, read from the file. A
+                // JPEG's white balance is already baked into its colours, so,
+                // as in Lightroom, it can only be shifted and is shown relative.
+                if let base = asShotKelvin {
+                    // The slider is the Kelvin scale itself: the knob sits where
+                    // the photo's white balance is, as-shot where it was taken.
+                    let kelvin = Binding<Float>(
+                        get:{ Float(ColorGrade.kelvin(adjustmentGrade.wrappedValue.temperature,base:base)) },
+                        // Kept inside what the grade accepts, for an as-shot value far
+                        // from the middle of the scale.
+                        set:{ adjustmentGrade.wrappedValue.temperature = min(400,max(-400,ColorGrade.temperature(kelvin:Double($0),base:base))) })
+                    row("色温",kelvin,in:Self.kelvinRange,step:50,track:[.blue,.gray,.yellow],
+                        neutral:Float(base),alwaysFormat:true) { "\(Int(($0 / 10).rounded()) * 10) K" }
+                } else {
+                    row("色温",adjustmentGrade.temperature,in:-100...100,track:[.blue,.gray,.yellow])
+                }
+                row("色调",adjustmentGrade.tint,in:-100...100,track:[.green,.gray,Color(red:0.85,green:0.2,blue:0.75)])
+            }
+            section("颜色",reset:{ $0.vibrance = 0; $0.saturation = 0 }) {
+                row("自然饱和度",adjustmentGrade.vibrance,in:-100...100)
+                row("饱和度",adjustmentGrade.saturation,in:-100...100)
+            }
+            section("效果",reset:{ $0.texture = 0; $0.clarity = 0; $0.dehaze = 0 }) {
+                row("纹理",adjustmentGrade.texture,in:-100...100)
+                row("清晰度",adjustmentGrade.clarity,in:-100...100)
+                row("去雾",adjustmentGrade.dehaze,in:-100...100)
+            }
+            section("颗粒",reset:{ $0.grain = 0; $0.grainSize = ColorGrade().grainSize; $0.grainType = ColorGrade().grainType }) {
+                Picker("颗粒类型",selection:adjustmentGrade.grainType) {
+                    ForEach(Self.grainTypes,id:\.0) { type,title,_ in Text(title).tag(type) }
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                    .help(Self.grainTypes.first { $0.0 == adjustmentGrade.wrappedValue.grainType }?.2 ?? "")
+                row("强度",adjustmentGrade.grain,in:0...100) { String(format:"%.0f",$0) }
+                row("颗粒度",adjustmentGrade.grainSize,in:0...100,neutral:ColorGrade().grainSize,alwaysFormat:true) { String(format:"%.0f",$0) }
+                    .disabled(adjustmentGrade.wrappedValue.grain == 0)
+            }
+            section("暗角",reset:{ $0.vignette = 0; $0.vignetteMidpoint = ColorGrade().vignetteMidpoint; $0.vignetteFeather = ColorGrade().vignetteFeather }) {
+                row("数量",adjustmentGrade.vignette,in:-100...100)
+                row("中点",adjustmentGrade.vignetteMidpoint,in:0...100,neutral:ColorGrade().vignetteMidpoint,alwaysFormat:true) { String(format:"%.0f",$0) }
+                    .disabled(adjustmentGrade.wrappedValue.vignette == 0)
+                row("羽化",adjustmentGrade.vignetteFeather,in:0...100,neutral:ColorGrade().vignetteFeather,alwaysFormat:true) { String(format:"%.0f",$0) }
+                    .disabled(adjustmentGrade.wrappedValue.vignette == 0)
+            }
+            section("细节",reset:{ $0.sharpness = 0; $0.noiseReduction = 0; $0.colorNoiseReduction = 0 }) {
+                row("锐化",adjustmentGrade.sharpness,in:0...100) { String(format:"%.0f",$0) }
+                row("亮度降噪",adjustmentGrade.noiseReduction,in:0...100) { String(format:"%.0f",$0) }
+                row("色彩降噪",adjustmentGrade.colorNoiseReduction,in:0...100) { String(format:"%.0f",$0) }
+            }
+            section("畸变矫正",target:$model.grade,reset:{ $0.distortion = 0 }) {
+                // Geometry always belongs to the whole photo.
+                row("扭曲度",$model.grade.distortion,in:-100...100)
+            }.disabled(model.editMasking)
+            section("曲线",reset:{ grade in
+                for channel in ColorGrade.CurveChannel.allCases { grade[channel] = ColorGrade.CurvePoint.linear }
+            }) {
+                CurveAdjustment(grade:adjustmentGrade,histogram:model.editHistogram)
+            }
+            section("HSL",reset:{ $0.hsl = ColorGrade().hsl }) {
+                hslBands
+                let band = hslBand
+                let hue = band.centre / 360
+                row("色相",hsl(band,\.hue),in:-100...100,
+                    track:[Color(hue:(hue - 30 / 360 + 1).truncatingRemainder(dividingBy:1),saturation:0.8,brightness:0.9),
+                           Color(hue:hue,saturation:0.8,brightness:0.9),
+                           Color(hue:(hue + 30 / 360).truncatingRemainder(dividingBy:1),saturation:0.8,brightness:0.9)])
+                row("饱和度",hsl(band,\.saturation),in:-100...100,
+                    track:[.gray,Color(hue:hue,saturation:0.9,brightness:0.9)])
+                row("明亮度",hsl(band,\.luminance),in:-100...100,
+                    track:[.black,Color(hue:hue,saturation:0.8,brightness:0.8),.white])
+            }
+            section("色彩平衡",reset:{ $0.grading = ColorGrade().grading }) {
+                Picker("色调范围",selection:$balanceRange) {
+                    ForEach(Self.ranges,id:\.0) { range,title in Text(title).tag(range) }
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                grading(balanceRange,Self.ranges.first { $0.0 == balanceRange }?.1 ?? "")
+            }
+            HStack {
+                Spacer()
+                Button("重置调色") {
+                    var reset = adjustmentGrade.wrappedValue.geometryOnly
+                    reset.distortion = adjustmentGrade.wrappedValue.distortion
+                    reset.masks = adjustmentGrade.wrappedValue.masks
+                    adjustmentGrade.wrappedValue = reset
+                }
+                    .disabled(adjustmentGrade.wrappedValue.isNeutral).controlSize(.small)
+            }
+        }
     }
     /// The RAW colour-temperature scale. Wider than a JPEG's relative ±100 because
     /// a RAW's white balance can be set anywhere, not only nudged.
@@ -650,8 +884,8 @@ struct EditDrawer: View {
     private func grading(_ range: ColorGrade.Range,_ title: String) -> some View {
         // The tab above already names the range, so there is no heading here.
         VStack(alignment:.leading,spacing:4) {
-            row("色相",$model.grade.grading[range.rawValue].hue,in:0...360,track:Self.rainbow) { String(format:"%.0f°",$0) }
-            row("强度",$model.grade.grading[range.rawValue].saturation,in:0...100) { String(format:"%.0f",$0) }
+            row("色相",adjustmentGrade.grading[range.rawValue].hue,in:0...360,track:Self.rainbow) { String(format:"%.0f°",$0) }
+            row("强度",adjustmentGrade.grading[range.rawValue].saturation,in:0...100) { String(format:"%.0f",$0) }
         }
     }
     /// The colours as tabs: a swatch each, the chosen one ringed, a dot under any
@@ -663,7 +897,7 @@ struct EditDrawer: View {
                     VStack(spacing:3) {
                         Circle().fill(color).frame(width:16,height:16)
                             .overlay(Circle().strokeBorder(Color.primary.opacity(hslBand == band ? 0.9 : 0),lineWidth:2).padding(-3))
-                        Circle().fill(model.grade.hsl[band.rawValue].isNeutral ? Color.clear : Color.secondary)
+                        Circle().fill(adjustmentGrade.wrappedValue.hsl[band.rawValue].isNeutral ? Color.clear : Color.secondary)
                             .frame(width:4,height:4)
                     }
                     .frame(maxWidth:.infinity).padding(.vertical,4).contentShape(Rectangle())
@@ -676,16 +910,17 @@ struct EditDrawer: View {
     }
     /// One value of the chosen colour.
     private func hsl(_ band: ColorGrade.Band,_ path: WritableKeyPath<ColorGrade.HSL,Float>) -> Binding<Float> {
-        Binding(get:{ model.grade.hsl[band.rawValue][keyPath:path] },
-                set:{ model.grade.hsl[band.rawValue][keyPath:path] = $0 })
+        Binding(get:{ adjustmentGrade.wrappedValue.hsl[band.rawValue][keyPath:path] },
+                set:{ adjustmentGrade.wrappedValue.hsl[band.rawValue][keyPath:path] = $0 })
     }
     /// A module of the panel: a header that folds it away, and a reset for its
     /// values alone, shown once any of them has moved.
-    private func section<Content: View>(_ title: String,reset: @escaping (inout ColorGrade) -> Void,
+    private func section<Content: View>(_ title: String,target: Binding<ColorGrade>? = nil,reset: @escaping (inout ColorGrade) -> Void,
                                         @ViewBuilder content: () -> Content) -> some View {
-        var neutral = model.grade
+        let target = target ?? adjustmentGrade
+        var neutral = target.wrappedValue
         reset(&neutral)
-        let changed = neutral != model.grade
+        let changed = neutral != target.wrappedValue
         let open = !collapsed.contains(title)
         return VStack(alignment:.leading,spacing:8) {
             HStack(spacing:6) {
@@ -701,7 +936,7 @@ struct EditDrawer: View {
                 }.buttonStyle(.plain).accessibilityLabel(open ? "折叠\(title)" : "展开\(title)")
                 Spacer()
                 if changed {
-                    Button("重置") { reset(&model.grade) }.buttonStyle(.plain)
+                    Button("重置") { reset(&target.wrappedValue) }.buttonStyle(.plain)
                         .font(.caption2).foregroundStyle(.secondary).help("把\(title)恢复为原值")
                 }
             }
@@ -952,6 +1187,7 @@ struct ZoomablePhoto<Overlay: View>: View {
     /// Called with the part on screen and its pixels once the preview is too
     /// coarse for it, and with nil once it is not.
     var wantDetail: ((rect: CGRect,pixels: CGSize)?) -> Void
+    var allowsPanning = true
     @ViewBuilder var overlay: (CGRect) -> Overlay
     @Environment(\.displayScale) private var displayScale
     @State private var panStart: CGSize?
@@ -980,7 +1216,7 @@ struct ZoomablePhoto<Overlay: View>: View {
             .contentShape(Rectangle())
             .background(WheelZoom { factor,point in zoom(by:factor,at:point,box:box,view:view,full:full) })
             .gesture(DragGesture(minimumDistance:2).onChanged { value in
-                guard zoom > 1 else { return }
+                guard allowsPanning,zoom > 1 else { return }
                 let start = panStart ?? pan
                 panStart = start
                 pan = Self.clamped(CGSize(width:start.width + value.translation.width,height:start.height + value.translation.height),
@@ -988,6 +1224,7 @@ struct ZoomablePhoto<Overlay: View>: View {
             }.onEnded { _ in panStart = nil })
             .simultaneousGesture(SpatialTapGesture(count:2).onEnded { value in
                 // Fitted to 100%, and back; a photo smaller than 100% fitted goes to twice.
+                guard allowsPanning else { return }
                 let target = zoom > 1.01 ? 1 : (full > 1.05 ? full : 2)
                 zoom(by:target / zoom,at:value.location,box:box,view:view,full:full)
             })

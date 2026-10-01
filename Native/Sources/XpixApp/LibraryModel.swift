@@ -150,8 +150,14 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     /// clipped highlights and shadows painted red and blue.
     var editGuides = false
     var editClipWarning = false
-    /// 变换 is up: the whole photo is shown with the crop over it, and the crop,
-    /// the angle, the quarter turns and the mirror are all set there.
+    /// Mask tools operate on the finished photo, separately from transform mode.
+    var editMasking = false
+    @ObservationIgnored let editStore = EditArchive(directory:FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        .appendingPathComponent("XpixNative/Edits",isDirectory:true))
+    @ObservationIgnored private var editRestoredID: String?
+    @ObservationIgnored private var editPersistenceBlocked: Set<String> = []
+    @ObservationIgnored private var editRevision = 0
+    /// The whole photo is shown while crop, angle, turns and mirror are edited.
     var editTransforming = false
     var cropAspect: CropAspect = .free
     /// Fixed ratios the other way up — 2:3 instead of 3:2.
@@ -526,9 +532,11 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     func beginEdit() {
         guard !exporting, !scanning, !operating, let asset = selected.first else { return }
         editingAsset = asset
+        editRestoredID = nil
         editHistogram = nil
         editPreview = nil
         editTransforming = false
+        editMasking = false
         exportFromEdit = false
         grade = grades[asset.id] ?? ColorGrade()
         editStatus = ""
@@ -538,19 +546,47 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     /// its numbers, and the one arrived at picks up its own if it has any.
     func switchEdit(to asset: Asset) {
         guard editing,!editBusy,asset.id != editingAsset?.id else { return }
-        if let current = editingAsset { grades[current.id] = grade }
+        if let current = editingAsset { persistEdit(grade, asset:current) }
         editingAsset = asset
+        editRestoredID = nil
         grade = grades[asset.id] ?? ColorGrade()
         editHistogram = nil
         editPreview = nil
         editTransforming = false
+        editMasking = false
         editStatus = ""
     }
     /// Leaving keeps the numbers, so the photo reopens as it was left.
     func closeEdit() {
         guard !editBusy else { return }
-        if let asset = editingAsset { grades[asset.id] = grade }
+        if let asset = editingAsset { persistEdit(grade, asset:asset) }
         withAnimation(.smooth(duration:0.25)) { editing = false }
+    }
+    func restoreEdit(_ asset: Asset) async {
+        guard grades[asset.id] == nil else { editRestoredID = asset.id; return }
+        let initial = grade
+        do {
+            let stored = try await editStore.load(id:asset.id,modified:asset.modified,size:asset.size)
+            guard editingAsset?.id == asset.id, grade == initial else { return }
+            if let stored { grade = stored; grades[asset.id] = stored }
+            editRestoredID = asset.id
+        } catch {
+            guard editingAsset?.id == asset.id else { return }
+            editPersistenceBlocked.insert(asset.id)
+            editRestoredID = asset.id
+            editStatus = error.localizedDescription + "；本次修改仅保留在会话内，可导出副本。"
+        }
+    }
+    func persistEdit(_ grade: ColorGrade, asset: Asset) {
+        guard editRestoredID == asset.id else { return }
+        grades[asset.id] = grade
+        guard !editPersistenceBlocked.contains(asset.id) else { return }
+        editRevision += 1
+        let revision = editRevision
+        Task {
+            do { try await editStore.save(grade,id:asset.id,modified:asset.modified,size:asset.size,revision:revision) }
+            catch { if editingAsset?.id == asset.id { editStatus = "无法保存编辑：\(error.localizedDescription)" } }
+        }
     }
     /// Renders the original at full size into a JPEG beside it, with its EXIF, GPS
     /// and IPTC, then rescans so the copy shows up in the library.

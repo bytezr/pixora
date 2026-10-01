@@ -82,6 +82,7 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   public var angle: Double = 0
   /// What is kept, as a fraction of the turned and mirrored photo, from its top left.
   public var crop = Crop.full
+  public var masks: [LocalMask] = []
   public init() {}
 
   public struct Crop: Codable, Equatable, Sendable {
@@ -187,6 +188,7 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
+    case masks, grain, grainSize, grainType, vignette, vignetteMidpoint, vignetteFeather, distortion, quarterTurns, mirrored, angle, crop
     case exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance, saturation, texture, clarity, dehaze, sharpness, noiseReduction, colorNoiseReduction, curve, lumaCurve, redCurve, greenCurve, blueCurve, hsl, grading
   }
   /// Older edits have only a master curve. Missing channels stay linear.
@@ -216,6 +218,18 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     blueCurve = try values.decodeIfPresent([CurvePoint].self, forKey: .blueCurve) ?? blueCurve
     hsl = try values.decodeIfPresent([HSL].self, forKey: .hsl) ?? hsl
     grading = try values.decodeIfPresent([Tone].self, forKey: .grading) ?? grading
+    masks = try values.decodeIfPresent([LocalMask].self, forKey: .masks) ?? masks
+    grain = try values.decodeIfPresent(Float.self, forKey: .grain) ?? grain
+    grainSize = try values.decodeIfPresent(Float.self, forKey: .grainSize) ?? grainSize
+    grainType = try values.decodeIfPresent(GrainType.self, forKey: .grainType) ?? grainType
+    vignette = try values.decodeIfPresent(Float.self, forKey: .vignette) ?? vignette
+    vignetteMidpoint = try values.decodeIfPresent(Float.self, forKey: .vignetteMidpoint) ?? vignetteMidpoint
+    vignetteFeather = try values.decodeIfPresent(Float.self, forKey: .vignetteFeather) ?? vignetteFeather
+    distortion = try values.decodeIfPresent(Float.self, forKey: .distortion) ?? distortion
+    quarterTurns = try values.decodeIfPresent(Int.self, forKey: .quarterTurns) ?? quarterTurns
+    mirrored = try values.decodeIfPresent(Bool.self, forKey: .mirrored) ?? mirrored
+    angle = try values.decodeIfPresent(Double.self, forKey: .angle) ?? angle
+    crop = try values.decodeIfPresent(Crop.self, forKey: .crop) ?? crop
     try validate()
   }
 
@@ -269,6 +283,7 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     return normalized == ColorGrade()
   }
   public func validate() throws {
+    for mask in masks { try mask.validate() }
     let bipolar = Float(-100)...100, unipolar = Float(0)...100
     for (name, v, range) in [
       ("exposure", exposure, Float(-3)...3), ("contrast", contrast, bipolar),
@@ -311,7 +326,8 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
   /// transform tool, which draws the angle and the crop over it itself.
   public func apply(to image: CIImage, scale: CGFloat, cropped keep: Bool = true) throws -> CIImage {
     try validate()
-    let image = keep ? cropped(straightened(oriented(undistorted(image)))) : oriented(undistorted(image))
+    let sourceSize = image.extent.size
+    let image = transformed(image, cropped: keep)
     let extent = image.extent
     let long = max(extent.width, extent.height)
     var result = image
@@ -380,6 +396,13 @@ public struct ColorGrade: ImageOperation, Codable, Equatable, Sendable {
     }
     // Last, so sharpening does not sharpen the grain.
     if grain > 0 { result = try grained(result, scale: scale, extent: extent) }
+    for mask in masks where mask.enabled && mask.opacity > 0 {
+      let f = CIFilter.blendWithMask()
+      f.backgroundImage = result
+      f.inputImage = try mask.adjusted(result, scale: scale)
+      f.maskImage = try maskImage(mask, sourceSize: sourceSize, cropped: keep)
+      result = try output(f)
+    }
     return result
   }
   /// The colour temperature a `temperature` value stands for, given the photo's

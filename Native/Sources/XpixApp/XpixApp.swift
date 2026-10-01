@@ -15,6 +15,7 @@ import PhotoLibrary
         }.defaultSize(width:1400,height:900)
         .windowToolbarStyle(.unified)
         .commands {
+            PhotoEditHistoryCommands()
             if case .success(let model) = result { PhotoCommands(model:model) }
         }
         Window("键盘快捷键",id:"shortcuts") { ShortcutsView() }
@@ -348,9 +349,7 @@ struct LibraryView: View {
             }
             // Editing sits in the middle, apart from 导出: it is a place to go,
             // not something done to the selection. Empty while exporting.
-            // While editing, two buttons: 变换, which puts the crop, the turns and
-            // the mirror over the photo itself, and 显示, how the edit is looked
-            // at (对比, 参考线, 曝光警告). 返回 is how editing ends.
+            // Editing tools: geometry, local masks, and comparison/display options.
             if model.editing {
                 ToolbarItemGroup(placement:.principal) {
                     Toggle(isOn:$model.editTransforming.animation(.snappy(duration:0.2))) {
@@ -359,6 +358,8 @@ struct LibraryView: View {
                     .toggleStyle(.button)
                     .help(model.editTransforming ? "完成变换 Esc" : "变换：裁剪、旋转与镜像")
                     .accessibilityLabel("变换")
+                    Toggle(isOn:$model.editMasking) { Label("蒙版",systemImage:"square.3.layers.3d") }
+                        .toggleStyle(.button).help("智能与手动选区蒙版").accessibilityLabel("蒙版")
                     Menu {
                         Picker("对比方式",selection:$model.editComparison) {
                             ForEach(EditComparison.allCases) { mode in
@@ -475,7 +476,7 @@ struct LibraryView: View {
         }
     }
     private var markingBar: some View {
-        HStack(spacing:14) {
+        HStack(spacing:12) {
             // Selection and ⌘A never cross a page, so the count says which page it means.
             Text(model.selected.isEmpty ? "标记" : model.pageCount > 1 ? "已选 \(model.selected.count) 张（当前页）" : "已选 \(model.selected.count) 张")
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -506,10 +507,7 @@ struct LibraryView: View {
                 Text("文件名").tag(PhotoSort.filename); Text("拍摄时间").tag(PhotoSort.captureTime)
                 Text("修改时间").tag(PhotoSort.modified); Text("评分").tag(PhotoSort.rating)
             }.labelsHidden().frame(width:104).accessibilityLabel("排序方式")
-        }.buttonStyle(.borderless).controlSize(.small)
-            .padding(.horizontal,14).frame(height:ChromeMetrics.markingHeight)
-            .glassBar(Capsule())
-            .padding(.horizontal,ChromeMetrics.margin).padding(.top,ChromeMetrics.gap)
+        }.secondaryToolPanel(compact:true,maximumWidth:nil)
     }
     private func common(_ value: (Asset)->String) -> String { let values = Set(model.selected.map(value)); return values.count == 1 ? values.first! : "多个值" }
     private func info(_ title: String,_ value: String) -> some View {
