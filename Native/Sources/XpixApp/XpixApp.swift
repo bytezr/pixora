@@ -26,7 +26,6 @@ import PhotoLibrary
 struct LibraryView: View {
     @Bindable var model: LibraryModel
     @State private var pendingRemoval: FolderRoot?
-    @State private var contentWidth: CGFloat = 0
     @FocusState private var searchFocused: Bool
     @State private var dropTargeted = false
     var body: some View {
@@ -349,15 +348,13 @@ struct LibraryView: View {
     /// photos scroll under Liquid Glass the way system apps do. `ChromeMetrics` is
     /// both the padding used here and the scroll insets handed to `PhotoGrid`.
     private var detail: some View {
-        ZStack(alignment:.trailing) {
-            ContentCanvas.color.ignoresSafeArea(edges:.top)
+        LibraryWorkspace(away:model.exporting || model.editing,browse:browseColumn,drawers:Group {
             // Everything the column owns travels together: its action bar, its
             // marking bar, the photos and the status bar are one block that slides
             // out, and the drawer is one block that slides in. Nothing cross-fades
             // and nothing is left standing in an empty toolbar, because none of it
             // is in the toolbar any more. The sidebar is untouched — it is how you
             // change what is about to be exported.
-            browseColumn.offset(x:model.exporting || model.editing ? -contentWidth : 0)
             if model.exporting {
                 ExportDrawer(model:model)
                     .frame(maxWidth:.infinity)
@@ -370,14 +367,7 @@ struct LibraryView: View {
                     .frame(maxWidth:.infinity)
                     .transition(.move(edge:model.exportFromEdit ? .leading : .trailing))
             }
-        }
-        // The column's own width, which is how far the block has to travel to be
-        // gone rather than half in view.
-        .background {
-            GeometryReader { proxy in
-                Color.clear.onChange(of:proxy.size.width,initial:true) { contentWidth = proxy.size.width }
-            }
-        }
+        })
         // While editing the window is about one photo, so it is named after it, and
         // the subtitle carries what saving is doing.
         .navigationTitle(model.editing ? (model.editingAsset?.name ?? "编辑") : (model.currentFolder?.name ?? "Pixora"))

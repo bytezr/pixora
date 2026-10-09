@@ -9,6 +9,24 @@ enum ContentCanvas {
     static var color: Color { Color(nsColor:.textBackgroundColor) }
 }
 
+/// Sidebar animation changes the detail width continuously. Keep that geometry
+/// here instead of publishing it into the library view's state on every frame.
+/// The prebuilt columns retain their identity as the workspace resizes.
+struct LibraryWorkspace<Browse: View, Drawers: View>: View {
+    let away: Bool
+    let browse: Browse
+    let drawers: Drawers
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment:.trailing) {
+                ContentCanvas.color.ignoresSafeArea(edges:.top)
+                browse.offset(x:away ? -geometry.size.width : 0)
+                drawers
+            }.frame(width:geometry.size.width,height:geometry.size.height)
+        }
+    }
+}
+
 /// The status bar is chrome, not canvas: an opaque window background, so no photo
 /// ever shows through the counts.
 enum StatusCanvas {
