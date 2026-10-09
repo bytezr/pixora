@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import PhotoLibrary
+import PhotoWorkflow
 
 /// The gallery view: the current photo large, with the folder's photos as a
 /// filmstrip underneath. It shares the grid's assets, selection and marks, so
@@ -18,12 +19,12 @@ struct GalleryView: View {
     @State private var loading = false
     /// With nothing selected the gallery still has to show something, so it falls
     /// back to the first photo of the page rather than an empty stage.
-    private var current: Asset? { model.selected.first ?? model.assets.first }
+    private var current: Asset? { model.visibleSelected.first ?? model.assets.first }
     var body: some View {
         VStack(spacing:0) {
             stage
             filmstrip
-        }.task(id:current?.id) { await load() }
+        }.task(id:current?.previewKey) { await load() }
     }
     /// 4096 px is what the preview sheet asks for, so both share one cache entry
     /// per photo instead of filling the disk with two sizes of the same image.
@@ -73,12 +74,12 @@ struct GalleryView: View {
     /// stage, double-click to edit, Space or Return for the full preview.
     private var filmstrip: some View {
         PhotoGrid(assets:model.assets,folders:[],selection:$model.selection,
-                  thumbnailSize:ChromeMetrics.filmstripThumbnail,service:model.thumbnails,axis:.horizontal,
+                  thumbnailSize:model.filmstripThumbnailSize,service:model.thumbnails,axis:.horizontal,
                   topInset:0,bottomInset:0,
                   resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
                   open:open,edit:{ model.edit($0) },openFolder:{ _ in },key:key,
-                  rename:model.rename,trash:model.trashSelected)
-            .frame(height:ChromeMetrics.filmstrip)
+                  rename:model.rename,trash:model.trashSelected,locate:model.locate)
+            .frame(height:model.filmstripHeight)
             .accessibilityLabel("胶片条")
     }
 }
@@ -118,7 +119,7 @@ private struct GalleryScrollCatcher: NSViewRepresentable {
 /// replaces an earlier one of the same photo — the case to fade rather than cut.
 /// A stage in between that fails is skipped; only the last one's error is thrown.
 @MainActor
-func showProgressively(_ asset: Asset,service: ThumbnailService,show: (NSImage,_ sharpening: Bool) -> Void) async throws {
+func showProgressively(_ asset: Asset,service: AssetPreviewService,show: (NSImage,_ sharpening: Bool) -> Void) async throws {
     func image(_ cg: CGImage) -> NSImage { NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height)) }
     let stages = ThumbnailService.previewStages(for:asset)
     var shown = 0

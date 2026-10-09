@@ -20,6 +20,7 @@ private extension ColorGrade.CurveChannel {
 struct CurveAdjustment: View {
     @Binding var grade: ColorGrade
     let histogram: Histogram?
+    var onEditingChanged: (Bool) -> Void = { _ in }
     @State private var channel: ColorGrade.CurveChannel = .master
     private var points: Binding<[ColorGrade.CurvePoint]> {
         Binding(get:{ grade[channel] },set:{ if grade[channel] != $0 { grade[channel] = $0 } })
@@ -43,7 +44,7 @@ struct CurveAdjustment: View {
                         .accessibilityAddTraits(channel == item ? .isSelected : [])
                 }
             }.background(alignment:.bottom) { Divider() }
-            CurveEditor(points:points,histogram:histogram,channel:channel)
+            CurveEditor(points:points,histogram:histogram,channel:channel,onEditingChanged:onEditingChanged)
                 .id(channel)
         }
     }
@@ -55,6 +56,7 @@ private struct CurveEditor: View {
     @Binding var points: [ColorGrade.CurvePoint]
     let histogram: Histogram?
     let channel: ColorGrade.CurveChannel
+    var onEditingChanged: (Bool) -> Void = { _ in }
     @State private var selected: Int?
     @State private var dragging = false
     /// The plot fills the canvas: an inset left a dark band around the grid that
@@ -75,6 +77,7 @@ private struct CurveEditor: View {
                     .gesture(DragGesture(minimumDistance:0)
                         .onChanged { value in
                             if !dragging {
+                                onEditingChanged(true)
                                 dragging = true
                                 selected = nearest(value.startLocation,in:plot)
                                 if selected == nil, plot.contains(value.startLocation) {
@@ -88,7 +91,7 @@ private struct CurveEditor: View {
                                 PointCurve.move(selected,to:normalized(value.location,in:plot),in:&points)
                             }
                         }
-                        .onEnded { _ in dragging = false })
+                        .onEnded { _ in dragging = false; onEditingChanged(false) })
                     .focusable()
                     .onDeleteCommand(perform:canDelete ? delete : nil)
                     .onKeyPress(keys:[.delete,.deleteForward]) { press in
@@ -105,6 +108,7 @@ private struct CurveEditor: View {
                     }
             }.frame(height:216)
                 .help("点击添加锚点，拖动调整；选中后按 Delete 或右键删除")
+                .onDisappear { if dragging { onEditingChanged(false) } }
             HStack(spacing:8) {
                 Text("输入：\(selectedPoint.map { String(Int(($0.x * 255).rounded())) } ?? "--")")
                 Text("输出：\(selectedPoint.map { String(Int(($0.y * 255).rounded())) } ?? "--")")

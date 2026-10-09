@@ -62,7 +62,7 @@ public actor HistogramService {
         self.pixels = pixels
     }
     public func histogram(for asset: Asset) async throws -> Histogram {
-        let key = "\(asset.id):\(asset.modified):\(asset.size)"
+        let key = asset.previewKey
         if let hit = cache[key] { return hit }
         let image = try await provider.image(for:asset,pixels:pixels)
         try Task.checkCancellation()

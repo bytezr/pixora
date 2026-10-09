@@ -2,232 +2,15 @@ import SwiftUI
 import AppKit
 import PhotoLibrary
 import XpixConfig
+import PhotoWorkflow
 import XpixCore
-
-/// Writes an edit out. The original is decoded at full size with the rendering the
-/// app browses with — a RAW through Apple's standard rendering, trimmed like its
-/// previews — so the copy looks like what was edited, not like the CLI's flat
-/// starting point. `Pipeline.write` carries the EXIF, GPS and IPTC across.
-actor PhotoEditService {
-    private let pipeline = Pipeline()
-    func saveCopy(of asset: Asset,grade: ColorGrade) throws -> URL {
-        let document = try Self.edited(asset,grade:grade,pipeline:pipeline)
-        let url = Self.copyURL(for:asset.url)
-        try pipeline.write(document,to:url,configuration:Configuration())
-        return url
-    }
-    /// The original at full size with the edit applied, the way it was seen while
-    /// editing. Export uses it too, so an edit carried into the export drawer comes
-    /// out of it exactly as it went in.
-    static func edited(_ asset: Asset,grade: ColorGrade,pipeline: Pipeline) throws -> ImageDocument {
-        var document = try source(asset,pipeline:pipeline)
-        document.image = try grade.apply(to:document.image)
-        return document
-    }
-    static func source(_ asset: Asset,pipeline: Pipeline) throws -> ImageDocument {
-        var options = RAWOptions()
-        options.rendering = .standard
-        var document = try pipeline.open(asset.url,raw:options)
-        if document.isRAW {
-            // Half-float, so trimming does not cost the edit its precision.
-            guard let full = pipeline.context.createCGImage(document.image,from:document.image.extent,format:.RGBAh,
-                                                           colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
-            else { throw XpixError("RAW 渲染失败") }
-            document.image = CIImage(cgImage:ThumbnailService.trimBlackEdges(full))
-        }
-        return document
-    }
-    /// Beside the original, `_edit` added; a second save does not overwrite the first.
-    static func copyURL(for source: URL) -> URL {
-        let folder = source.deletingLastPathComponent()
-        let base = source.deletingPathExtension().lastPathComponent + "_edit"
-        var name = base
-        var suffix = 1
-        while FileManager.default.fileExists(atPath:folder.appendingPathComponent(name).appendingPathExtension("jpg").path) {
-            suffix += 1
-            name = "\(base)-\(suffix)"
-        }
-        return folder.appendingPathComponent(name).appendingPathExtension("jpg")
-    }
-}
-
-/// Renders the preview. The photo is decoded once, shrunk to screen size and kept
-/// as pixels, so a slider move re-applies the numbers to a bitmap in memory
-/// instead of going back to the file.
-actor EditRenderer {
-    private let context = CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB)!,
-                                             .cacheIntermediates:false])
-    private var source: CIImage?
-    private var scale: CGFloat = 1
-    /// The image as it was handed in, before shrinking, for what is zoomed into.
-    private var detailSource: CIImage?
-    private var detailScale: CGFloat = 1
-    private static let limit: CGFloat = 2560
-    /// `originalLongEdge` is the file's own size, so radii measured in its pixels
-    /// can be scaled to the preview's. Returns the preview's pixels per original pixel.
-    @discardableResult
-    func load(_ image: CGImage,originalLongEdge: CGFloat) -> CGFloat {
-        var input = CIImage(cgImage:image)
-        detailSource = input
-        detailScale = originalLongEdge > 0 ? max(input.extent.width,input.extent.height) / originalLongEdge : 1
-        let long = max(input.extent.width,input.extent.height)
-        if long > Self.limit {
-            let f = CIFilter.lanczosScaleTransform()
-            f.inputImage = input
-            f.scale = Float(Self.limit / long)
-            input = f.outputImage ?? input
-        }
-        guard let cached = context.createCGImage(input,from:input.extent.integral,format:.RGBAh,
-                                                 colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
-        else { source = nil; return 1 }
-        source = CIImage(cgImage:cached)
-        scale = originalLongEdge > 0 ? min(long,Self.limit) / originalLongEdge : 1
-        return scale
-    }
-    private let pipeline = Pipeline()
-    func loadAsset(_ asset: Asset) throws -> (image: CGImage, scale: CGFloat, sourceSize: CGSize) {
-        let document = try PhotoEditService.source(asset,pipeline:pipeline)
-        let size = document.image.extent.size
-        let factor = min(1,4096 / max(size.width,size.height))
-        let proxy = document.image.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
-        guard let image = context.createCGImage(proxy,from:proxy.extent,format:.RGBAh,
-                                                colorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB))
-        else { throw XpixError("无法读取编辑预览") }
-        let scale = load(image,originalLongEdge:max(size.width,size.height))
-        return (image,scale,size)
-    }
-    func analysisImage() -> CGImage? {
-        guard let source else { return nil }
-        let factor = min(1,1536 / max(source.extent.width,source.extent.height))
-        let proxy = source.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
-        return context.createCGImage(proxy,from:proxy.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
-    }
-    /// Part of the finished photo, sharper than the preview has it: what the photo
-    /// is zoomed into. Rendered from the image as loaded, and only the part asked
-    /// for, which is all Core Image computes.
-    struct DetailRequest: Equatable {
-        var asset: String?
-        var grade: ColorGrade
-        /// Fractions of the finished photo, from its top left.
-        var rect: CGRect
-        /// The pixels it will be drawn over.
-        var pixels: CGSize
-    }
-    struct Detail {
-        var asset: String?
-        var grade: ColorGrade
-        /// Where the rendered pixels fall, in fractions of the finished photo:
-        /// rounding to whole pixels moves them a little from what was asked.
-        var rect: CGRect
-        var image: CGImage
-    }
-    func renderDetail(_ request: DetailRequest) -> Detail? {
-        guard !Task.isCancelled,let detailSource,
-              let output = try? request.grade.apply(to:detailSource,scale:detailScale) else { return nil }
-        let e = output.extent
-        let region = CGRect(x:e.minX + request.rect.minX * e.width,y:e.minY + (1 - request.rect.maxY) * e.height,
-                            width:request.rect.width * e.width,height:request.rect.height * e.height).intersection(e)
-        guard region.width >= 1,region.height >= 1 else { return nil }
-        // No more pixels than there are to show; the image itself as the limit.
-        let s = min(1,request.pixels.width / region.width)
-        var image = output
-        if s < 0.999 {
-            let f = CIFilter.lanczosScaleTransform()
-            f.inputImage = output
-            f.scale = Float(s)
-            image = f.outputImage ?? output
-        }
-        let rect = CGRect(x:region.minX * s,y:region.minY * s,width:region.width * s,height:region.height * s).integral
-            .intersection(image.extent.integral)
-        guard !Task.isCancelled,
-              let cg = context.createCGImage(image,from:rect,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.displayP3))
-        else { return nil }
-        // Back to fractions of the photo, top left first.
-        let actual = CGRect(x:(rect.minX / s - e.minX) / e.width,y:1 - (rect.maxY / s - e.minY) / e.height,
-                            width:rect.width / s / e.width,height:rect.height / s / e.height)
-        return Detail(asset:request.asset,grade:request.grade,rect:actual,image:cg)
-    }
-    struct Request: Equatable {
-        var asset: String?
-        var grade: ColorGrade
-        /// False while transforming: turned and flipped, but neither straightened
-        /// nor cropped — the transform tool draws those itself.
-        var cropped: Bool
-        var warning: Bool
-        var selectedMask: UUID? = nil
-    }
-    struct Result {
-        var asset: String?
-        var preview: CGImage
-        var cropped: Bool
-        /// Red where the highlights clip, blue where the shadows do, clear
-        /// elsewhere; drawn over the preview, never into it.
-        var warning: CGImage?
-        var histogram: Histogram?
-        var mask: CGImage?
-    }
-    /// The preview, and the histogram of what it shows, counted off the rendered
-    /// preview itself. A second, small rendering for it ran the whole filter graph
-    /// again and doubled the cost of a frame.
-    func render(_ request: Request) -> Result? {
-        guard !Task.isCancelled, let source else { return nil }
-        let output = (try? request.grade.apply(to:source,scale:scale,cropped:request.cropped)) ?? source
-        guard let preview = context.createCGImage(output,from:output.extent,format:.RGBA8,
-                                                  colorSpace:CGColorSpace(name:CGColorSpace.displayP3))
-        else { return nil }
-        guard !Task.isCancelled else { return nil }
-        let warning = request.warning ? clipping(preview) : nil
-        var overlay: CGImage?
-        if let selected = request.grade.masks.first(where:{ $0.id == request.selectedMask }),
-           let mask = try? request.grade.maskImage(selected,sourceSize:source.extent.size,cropped:request.cropped) {
-            let tint = mask.applyingFilter("CIColorMatrix",parameters:[
-                "inputRVector":CIVector(x:0.5,y:0,z:0,w:0), "inputGVector":CIVector(x:0,y:0,z:0,w:0),
-                "inputBVector":CIVector(x:0,y:0,z:0,w:0), "inputAVector":CIVector(x:0.5,y:0,z:0,w:0)])
-            overlay = context.createCGImage(tint,from:tint.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
-        }
-        return Result(asset:request.asset,preview:preview,cropped:request.cropped,warning:warning,
-                      histogram:try? HistogramService.count(preview,maxDimension:640),mask:overlay)
-    }
-    /// 修改前: the same turns, flip and crop, no grading, so it lines up with 修改后.
-    func renderBefore(_ grade: ColorGrade) -> CGImage? {
-        guard let source else { return nil }
-        let output = (try? grade.geometryOnly.apply(to:source,scale:scale)) ?? source
-        return context.createCGImage(output,from:output.extent,format:.RGBA8,
-                                     colorSpace:CGColorSpace(name:CGColorSpace.displayP3))
-    }
-    /// Read off the rendered pixels as stored, not colour-managed: a vivid P3
-    /// colour converted to sRGB would read as clipped when it is not. A channel at
-    /// 255 is clipped highlight, all three at 0 clipped shadow.
-    private let raw = CIContext(options:[.workingColorSpace:NSNull(),.outputColorSpace:NSNull()])
-    private func clipping(_ preview: CGImage) -> CGImage? {
-        let image = CIImage(cgImage:preview,options:[.colorSpace:NSNull()])
-        func mask(_ component: CIImage,above threshold: Float,invert: Bool) -> CIImage {
-            let f = CIFilter.colorThreshold()
-            f.inputImage = component
-            f.threshold = threshold
-            guard let out = f.outputImage else { return component }
-            return invert ? out.applyingFilter("CIColorInvert") : out
-        }
-        func tinted(_ mask: CIImage,_ r: CGFloat,_ g: CGFloat,_ b: CGFloat) -> CIImage {
-            // The mask's grey becomes the alpha of a premultiplied solid colour.
-            mask.applyingFilter("CIColorMatrix",parameters:[
-                "inputRVector":CIVector(x:r,y:0,z:0,w:0),"inputGVector":CIVector(x:g,y:0,z:0,w:0),
-                "inputBVector":CIVector(x:b,y:0,z:0,w:0),"inputAVector":CIVector(x:1,y:0,z:0,w:0),
-                "inputBiasVector":CIVector(x:0,y:0,z:0,w:0)])
-        }
-        let high = mask(image.applyingFilter("CIMaximumComponent"),above:0.999,invert:false)
-        let low = mask(image.applyingFilter("CIMaximumComponent"),above:0.001,invert:true)
-        let overlay = tinted(low,0.1,0.35,1).composited(over:tinted(high,1,0.15,0.1)).cropped(to:image.extent)
-        return raw.createCGImage(overlay,from:image.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
-    }
-}
 
 /// A drawer shaped like the export one: the photo on the left under a floating
 /// bar, the controls in a column on the right. 返回 and 导出 are the window
 /// toolbar's buttons, as 返回 and 导出 are for exporting.
 struct EditDrawer: View {
     @Bindable var model: LibraryModel
-    @State private var renderer = EditRenderer()
+    @State private var renderer: EditRenderer
     @State private var original: NSImage?
     /// The last rendered frame and the photo it is of. Shown only while that photo
     /// is the one being edited, so it need not be cleared to switch photos — and a
@@ -254,19 +37,20 @@ struct EditDrawer: View {
     @State private var secondaryPanelHeight: CGFloat = 0
     private let maskService = PhotoMaskService()
     @State private var ready = false
-    @State private var renderRequests: AsyncStream<EditRenderer.Request>.Continuation?
+    @State private var renderScheduler: LatestRenderScheduler<EditRenderer.Request,EditRenderer.Result>?
     /// Whether `rendered` is the finished photo or the whole one 变换 shows.
     @State private var renderedCropped = true
     @State private var warning: NSImage?
     /// 修改前 with the edit's turns, flip and crop; nil while it has none.
     @State private var before: NSImage?
     /// How far the photo is zoomed, 1 being fitted, and how far it is moved off
-    /// centre, in points. Only while nothing is compared or transformed.
+    /// centre, in points. Shared by both comparison panes.
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
     /// The sharper part of the photo drawn over the preview once zoomed past it,
     /// and what is wanted next.
     @State private var detail: EditRenderer.Detail?
+    @State private var beforeDetail: EditRenderer.Detail?
     @State private var detailRegion: DetailRegion?
     private struct DetailRegion: Equatable { var rect: CGRect; var pixels: CGSize }
     /// The preview's pixels per original pixel, for showing the zoom as a percentage.
@@ -291,6 +75,7 @@ struct EditDrawer: View {
     /// appeared in place — while on the way out it left with the drawer.
     init(model: LibraryModel) {
         self.model = model
+        _renderer = State(initialValue:EditRenderer(performance:model.renderPerformance))
         _original = State(initialValue:Self.cachedImage(model))
         // Coming back from the export drawer: the edit as it was left, not the
         // original first and the edit a render later.
@@ -300,7 +85,7 @@ struct EditDrawer: View {
     private static func cachedImage(_ model: LibraryModel) -> NSImage? {
         guard let asset = model.editingAsset else { return nil }
         for pixels in ThumbnailService.previewStages(for:asset).reversed() {
-            if let hit = model.thumbnails.cachedImage(for:asset,pixels:pixels) {
+            if let hit = model.originalThumbnails.cachedImage(for:asset,pixels:pixels) {
                 return NSImage(cgImage:hit,size:NSSize(width:hit.width,height:hit.height))
             }
         }
@@ -326,7 +111,7 @@ struct EditDrawer: View {
         .onAppear { syncHistoryActions() }
         .onChange(of:model.grade) { _,grade in
             guard ready else { return }
-            history.record(grade:grade,selectedMask:selectedMask,time:Date.timeIntervalSinceReferenceDate)
+            history.record(grade:grade,selectedMask:selectedMask)
             syncHistoryActions()
         }
         .onChange(of:selectedMask) { _,selected in
@@ -335,6 +120,7 @@ struct EditDrawer: View {
         .onChange(of:maskBusy) { _,_ in syncHistoryActions() }
         .onChange(of:model.editBusy) { _,_ in syncHistoryActions() }
         .onDisappear {
+            editingInteraction(false)
             cancelMaskSelection()
             historyActions.undoAction = nil; historyActions.redoAction = nil
             historyActions.canUndo = false; historyActions.canRedo = false
@@ -344,16 +130,17 @@ struct EditDrawer: View {
         // publishes completed frames, without building a queue of obsolete edits.
         .task(id:ready) {
             guard ready else { return }
-            let (requests, continuation) = AsyncStream<EditRenderer.Request>.makeStream(bufferingPolicy:.bufferingNewest(1))
-            renderRequests = continuation
-            defer { continuation.finish() }
-            continuation.yield(request)
-            for await request in requests {
+            let renderer = renderer
+            let scheduler = LatestRenderScheduler<EditRenderer.Request,EditRenderer.Result> { await renderer.render($0) }
+            renderScheduler = scheduler
+            defer { scheduler.stop() }
+            scheduler.submit(request)
+            for await result in scheduler.frames {
                 guard !Task.isCancelled else { break }
-                await render(request)
+                acceptRender(result)
             }
         }
-        .onChange(of:request) { _, request in renderRequests?.yield(request) }
+        .onChange(of:request) { _, request in renderScheduler?.submit(request) }
         .task(id:PersistenceKey(asset:model.editingAsset?.id,grade:model.grade,ready:ready)) {
             guard ready,let asset = model.editingAsset else { return }
             let grade = model.grade
@@ -374,10 +161,18 @@ struct EditDrawer: View {
             try? await Task.sleep(for:.milliseconds(60))
             guard !Task.isCancelled else { return }
             guard let result = await renderer.renderDetail(wanted),!Task.isCancelled,
-                  result.asset == model.editingAsset?.id else { return }
+                  model.editingAsset.map(SourceRevision.init) == result.source else { return }
             detail = result
         }
-        // Zoom belongs to one photo, looked at plainly.
+        .task(id:beforeDetailRequest) {
+            guard ready,let wanted = beforeDetailRequest else { return }
+            try? await Task.sleep(for:.milliseconds(60))
+            guard !Task.isCancelled else { return }
+            guard let result = await renderer.renderDetail(wanted),!Task.isCancelled,
+                  model.editingAsset.map(SourceRevision.init) == result.source else { return }
+            beforeDetail = result
+        }
+        // Each photo and comparison layout starts fitted.
         .onChange(of:model.editingAsset?.id) { _,_ in resetZoom() }
         .onChange(of:model.editComparison) { _,mode in
             resetZoom()
@@ -483,17 +278,25 @@ struct EditDrawer: View {
         }
     }
     private func syncHistoryActions() {
-        historyActions.canUndo = ready && !maskBusy && !model.editBusy && history.canUndo
-        historyActions.canRedo = ready && !maskBusy && !model.editBusy && history.canRedo
+        historyActions.canUndo = ready && !maskBusy && !model.editBusy && !history.isInteracting && history.canUndo
+        historyActions.canRedo = ready && !maskBusy && !model.editBusy && !history.isInteracting && history.canRedo
         historyActions.undoAction = { restoreHistory(redo:false) }
         historyActions.redoAction = { restoreHistory(redo:true) }
     }
     private func restoreHistory(redo: Bool) {
-        guard ready,!maskBusy,!model.editBusy else { return }
+        guard ready,!maskBusy,!model.editBusy,!history.isInteracting else { return }
         guard let snapshot = redo ? history.redo() : history.undo() else { return }
         model.grade = snapshot.grade
         selectedMask = snapshot.selectedMask.flatMap { id in snapshot.grade.masks.contains { $0.id == id } ? id : nil }
         model.editStatus = ""
+        syncHistoryActions()
+    }
+    private func editingInteraction(_ active: Bool) {
+        guard ready else { return }
+        // SwiftUI's onChange may arrive after mouseUp. Capture the current recipe
+        // synchronously at both boundaries so the final sample belongs to the drag.
+        history.record(grade:model.grade,selectedMask:selectedMask)
+        if active { history.beginInteraction() } else { history.endInteraction() }
         syncHistoryActions()
     }
     private var request: EditRenderer.Request {
@@ -505,16 +308,15 @@ struct EditDrawer: View {
                                     warning:model.editClipWarning,selectedMask:model.editMasking && showMask ? selectedMask : nil)
     }
     private struct BeforeKey: Equatable { var ready: Bool; var geometry: ColorGrade; var shown: Bool }
-    private func render(_ request: EditRenderer.Request) async {
+    private func acceptRender(_ result: EditRenderer.Result) {
         guard ready, !Task.isCancelled else { return }
-        guard let result = await renderer.render(request),!Task.isCancelled else { return }
         // A frame finished for a photo already switched away from is not shown.
-        guard result.asset == model.editingAsset?.id else { return }
+        guard model.editingAsset.map(SourceRevision.init) == result.source else { return }
         renderedImage = image(result.preview)
         renderedID = result.asset
         renderedCropped = result.cropped
         // The export drawer starts from this frame when the edit is carried into it.
-        if result.cropped { model.editPreview = result.preview }
+        model.acceptEditPreview(result)
         maskOverlay = result.mask.map(image)
         warning = result.warning.map(image)
         model.editHistogram = result.histogram
@@ -526,12 +328,12 @@ struct EditDrawer: View {
     /// photo last edited.
     private var filmstrip: some View {
         PhotoGrid(assets:model.assets,folders:[],selection:$model.selection,
-                  thumbnailSize:ChromeMetrics.filmstripThumbnail,service:model.thumbnails,axis:.horizontal,
+                  thumbnailSize:model.filmstripThumbnailSize,service:model.thumbnails,axis:.horizontal,
                   topInset:0,bottomInset:0,
                   resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
                   open:{ _ in },openFolder:{ _ in },key:{ _ in false },
                   rename:model.rename,trash:model.trashSelected)
-            .frame(height:ChromeMetrics.filmstrip)
+            .frame(height:model.filmstripHeight)
             .disabled(model.editBusy)
             .accessibilityLabel("胶片条")
             .onChange(of:model.selection) { _,selection in
@@ -552,7 +354,8 @@ struct EditDrawer: View {
                         TransformEditor(image:rendered,grade:$model.grade,
                                         ratio:model.cropAspect.ratio(photo:rendered.size.width / max(1,rendered.size.height),
                                                                      portrait:model.cropPortrait),
-                                        inset:EdgeInsets(top:max(ChromeMetrics.top,secondaryPanelHeight) + ChromeMetrics.margin,leading:28,bottom:28,trailing:28))
+                                        inset:EdgeInsets(top:max(ChromeMetrics.top,secondaryPanelHeight) + ChromeMetrics.margin,leading:28,bottom:28,trailing:28),
+                                        onEditingChanged:editingInteraction)
                             .accessibilityLabel(model.editingAsset?.name ?? "照片")
                     } else {
                         ProgressView()
@@ -581,13 +384,24 @@ struct EditDrawer: View {
                             }
                         case .sideBySide:
                             HStack(spacing:ChromeMetrics.margin) {
-                                Image(nsImage:before ?? original).resizable().interpolation(.high).scaledToFit()
+                                ZoomablePhoto(image:before ?? original,detail:currentBeforeDetail,
+                                              originalWidth:after.size.width / max(previewScale,1e-6),
+                                              zoom:$zoom,pan:$pan,wantDetail:wantDetail) { _ in }
                                     .overlay(alignment:.topLeading) { Self.tag("修改前") }
-                                shown(after).overlay(alignment:.topLeading) { Self.tag("修改后") }
+                                ZoomablePhoto(image:after,detail:currentDetail,
+                                              originalWidth:after.size.width / max(previewScale,1e-6),
+                                              zoom:$zoom,pan:$pan,wantDetail:wantDetail) { frame in
+                                    comparisonOverlay(frame)
+                                }
+                                    .overlay(alignment:.topLeading) { Self.tag("修改后") }
                             }
                         case .split:
-                            SplitComparison(before:before ?? original,after:after,fraction:$split)
-                                .overlay { if model.editGuides { GuideOverlay() } }
+                            ZoomablePhoto(image:after,detail:currentDetail,
+                                          originalWidth:after.size.width / max(previewScale,1e-6),
+                                          zoom:$zoom,pan:$pan,wantDetail:wantDetail,
+                                          comparison:before ?? original,comparisonDetail:currentBeforeDetail,fraction:$split) { frame in
+                                if model.editGuides { GuideOverlay(frame:frame) }
+                            }
                         }
                     }
                     .padding(ChromeMetrics.margin)
@@ -676,7 +490,7 @@ struct EditDrawer: View {
                                    set:{ model.grade.angle = min(45,max(-45,Double($0))) })
         return HStack(spacing:8) {
             Text("角度").foregroundStyle(.secondary)
-            ResetSlider(value:angle,range:-45...45,step:0.1,neutral:0)
+            ResetSlider(value:angle,range:-45...45,step:0.1,neutral:0,onEditingChanged:editingInteraction)
                 .frame(width:140)
                 .help("拉直，双击归零；也可在裁剪框外拖动照片旋转")
                 .accessibilityLabel("旋转角度")
@@ -700,22 +514,30 @@ struct EditDrawer: View {
     /// The region on screen with the edit as it now stands, so a slider moved
     /// while zoomed asks for the detail again.
     private var detailRequest: EditRenderer.DetailRequest? {
-        guard let detailRegion,!model.editTransforming,model.editComparison == .off else { return nil }
+        guard let detailRegion,!model.editTransforming else { return nil }
         return EditRenderer.DetailRequest(asset:model.editingAsset?.id,grade:model.grade,
                                           rect:detailRegion.rect,pixels:detailRegion.pixels)
     }
-    private func resetZoom() {
-        zoom = 1; pan = .zero; detail = nil; detailRegion = nil
+    private var beforeDetailRequest: EditRenderer.DetailRequest? {
+        guard model.editComparison != .off,var request = detailRequest else { return nil }
+        request.grade = model.grade.geometryOnly
+        return request
     }
-    /// The edited photo with what the toolbar asks to be drawn over it.
-    private func shown(_ image: NSImage) -> some View {
-        Image(nsImage:image).resizable().interpolation(.high).scaledToFit()
-            .overlay {
-                if model.editClipWarning,let warning {
-                    Image(nsImage:warning).resizable().interpolation(.none).allowsHitTesting(false)
-                }
-            }
-            .overlay { if model.editGuides { GuideOverlay() } }
+    private var currentBeforeDetail: EditRenderer.Detail? {
+        guard let beforeDetail,beforeDetail.asset == model.editingAsset?.id,
+              beforeDetail.grade == model.grade.geometryOnly,renderedCropped else { return nil }
+        return beforeDetail
+    }
+    private func resetZoom() {
+        zoom = 1; pan = .zero; detail = nil; beforeDetail = nil; detailRegion = nil
+    }
+    @ViewBuilder private func comparisonOverlay(_ frame: CGRect) -> some View {
+        if model.editClipWarning,let warning {
+            Image(nsImage:warning).resizable().interpolation(.none).allowsHitTesting(false)
+                .frame(width:frame.width,height:frame.height)
+                .position(x:frame.midX,y:frame.midY)
+        }
+        if model.editGuides { GuideOverlay(frame:frame) }
     }
     /// A symbol at the size of the bar's text rather than of a small control, on
     /// a target as tall as the bar allows.
@@ -833,7 +655,7 @@ struct EditDrawer: View {
             section("曲线",reset:{ grade in
                 for channel in ColorGrade.CurveChannel.allCases { grade[channel] = ColorGrade.CurvePoint.linear }
             }) {
-                CurveAdjustment(grade:adjustmentGrade,histogram:model.editHistogram)
+                CurveAdjustment(grade:adjustmentGrade,histogram:model.editHistogram,onEditingChanged:editingInteraction)
             }
             section("HSL",reset:{ $0.hsl = ColorGrade().hsl }) {
                 hslBands
@@ -964,7 +786,7 @@ struct EditDrawer: View {
                     .onTapGesture(count:2) { value.wrappedValue = neutral }
                     .help("双击归零")
             }
-            ResetSlider(value:value,range:range,step:step,neutral:neutral)
+            ResetSlider(value:value,range:range,step:step,neutral:neutral,onEditingChanged:editingInteraction)
                 .help("双击恢复默认值")
                 .accessibilityLabel(title)
             if let track {
@@ -1011,6 +833,7 @@ struct TransformEditor: View {
     let ratio: CGFloat?
     /// Room kept around the photo, so there is always somewhere outside it to turn it from.
     let inset: EdgeInsets
+    var onEditingChanged: (Bool) -> Void = { _ in }
     @State private var grip: Grip?
     @State private var start = ColorGrade.Crop.full
     @State private var startAngle = 0.0
@@ -1052,7 +875,10 @@ struct TransformEditor: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance:0).onChanged { value in
                 let local = CGPoint(x:value.startLocation.x - origin.x,y:value.startLocation.y - origin.y)
-                if grip == nil { grip = Self.grip(at:local,in:rect) ?? .rotate; start = grade.crop; startAngle = grade.angle }
+                if grip == nil {
+                    onEditingChanged(true)
+                    grip = Self.grip(at:local,in:rect) ?? .rotate; start = grade.crop; startAngle = grade.angle
+                }
                 guard let grip else { return }
                 if grip == .rotate {
                     let centre = CGPoint(x:origin.x + box.width / 2,y:origin.y + box.height / 2)
@@ -1070,9 +896,10 @@ struct TransformEditor: View {
                     grade.crop = resized(start,grip,dx:value.translation.width / box.width,dy:value.translation.height / box.height,
                                          photo:box.width / max(1,box.height))
                 }
-            }.onEnded { _ in grip = nil })
+            }.onEnded { _ in grip = nil; onEditingChanged(false) })
             .help("拖动四角或四边调整裁剪，拖动内部移动；在裁剪框外拖动旋转，靠近 45° 的整数倍时吸附；Esc 完成")
         }
+        .onDisappear { if grip != nil { onEditingChanged(false) } }
     }
     /// Inside the range, a tenth of a degree at a time, and on a multiple of 45°
     /// once close enough to one.
@@ -1188,6 +1015,9 @@ struct ZoomablePhoto<Overlay: View>: View {
     /// coarse for it, and with nil once it is not.
     var wantDetail: ((rect: CGRect,pixels: CGSize)?) -> Void
     var allowsPanning = true
+    var comparison: NSImage? = nil
+    var comparisonDetail: EditRenderer.Detail? = nil
+    var fraction: Binding<CGFloat>? = nil
     @ViewBuilder var overlay: (CGRect) -> Overlay
     @Environment(\.displayScale) private var displayScale
     @State private var panStart: CGSize?
@@ -1200,23 +1030,24 @@ struct ZoomablePhoto<Overlay: View>: View {
                                width:shown.width,height:shown.height)
             let full = max(1,originalWidth / max(1,box.width * displayScale))
             ZStack(alignment:.topLeading) {
-                Image(nsImage:image).resizable().interpolation(.high)
-                    .frame(width:frame.width,height:frame.height)
-                    .position(x:frame.midX,y:frame.midY)
-                if let detail {
-                    Image(nsImage:NSImage(cgImage:detail.image,size:NSSize(width:detail.image.width,height:detail.image.height)))
-                        .resizable().interpolation(.high)
-                        .frame(width:detail.rect.width * frame.width,height:detail.rect.height * frame.height)
-                        .position(x:frame.minX + detail.rect.midX * frame.width,y:frame.minY + detail.rect.midY * frame.height)
+                photo(image,detail:detail,frame:frame)
+                if let comparison,let fraction {
+                    photo(comparison,detail:comparisonDetail,frame:frame)
+                        .frame(width:view.width,height:view.height,alignment:.topLeading)
+                        .mask(alignment:.leading) { Rectangle().frame(width:view.width * fraction.wrappedValue) }
                 }
                 overlay(frame)
+                if let fraction {
+                    ComparisonDivider(frame:frame,view:view,fraction:fraction)
+                }
             }
             .frame(width:view.width,height:view.height)
             .clipped()
             .contentShape(Rectangle())
+            .coordinateSpace(name:"editPhotoViewport")
             .background(WheelZoom { factor,point in zoom(by:factor,at:point,box:box,view:view,full:full) })
             .gesture(DragGesture(minimumDistance:2).onChanged { value in
-                guard allowsPanning,zoom > 1 else { return }
+                guard allowsPanning,zoom > 1,!onDivider(value.startLocation,in:view) else { return }
                 let start = panStart ?? pan
                 panStart = start
                 pan = Self.clamped(CGSize(width:start.width + value.translation.width,height:start.height + value.translation.height),
@@ -1225,6 +1056,7 @@ struct ZoomablePhoto<Overlay: View>: View {
             .simultaneousGesture(SpatialTapGesture(count:2).onEnded { value in
                 // Fitted to 100%, and back; a photo smaller than 100% fitted goes to twice.
                 guard allowsPanning else { return }
+                if onDivider(value.location,in:view) { fraction?.wrappedValue = 0.5; return }
                 let target = zoom > 1.01 ? 1 : (full > 1.05 ? full : 2)
                 zoom(by:target / zoom,at:value.location,box:box,view:view,full:full)
             })
@@ -1245,6 +1077,24 @@ struct ZoomablePhoto<Overlay: View>: View {
             }
             .help("滚轮或捏合缩放，拖动平移，双击在适应窗口与 100% 之间切换")
         }
+    }
+    private func onDivider(_ point: CGPoint,in view: CGSize) -> Bool {
+        guard let fraction else { return false }
+        return abs(point.x - view.width * fraction.wrappedValue) <= 16
+    }
+    private func photo(_ image: NSImage,detail: EditRenderer.Detail?,frame: CGRect) -> some View {
+        ZStack(alignment:.topLeading) {
+            Image(nsImage:image).resizable().interpolation(.high)
+                .frame(width:frame.width,height:frame.height)
+                .position(x:frame.midX,y:frame.midY)
+            if let detail {
+                Image(nsImage:NSImage(cgImage:detail.image,size:NSSize(width:detail.image.width,height:detail.image.height)))
+                    .resizable().interpolation(.high)
+                    .frame(width:detail.rect.width * frame.width,height:detail.rect.height * frame.height)
+                    .position(x:frame.minX + detail.rect.midX * frame.width,y:frame.minY + detail.rect.midY * frame.height)
+            }
+        }
+        .allowsHitTesting(false)
     }
     private struct DetailKey: Equatable { var frame: CGRect; var view: CGSize; var image: CGSize; var scale: CGFloat }
     /// The part of the photo on screen, in fractions of it, and the pixels it
@@ -1315,44 +1165,42 @@ private struct WheelZoom: NSViewRepresentable {
     }
 }
 
-/// One photo, edited on the right of a divider and as it was on the left. The
-/// divider is dragged anywhere across the photo; both images are laid in the same
-/// fitted box, so the halves line up pixel for pixel.
-struct SplitComparison: View {
-    let before: NSImage
-    let after: NSImage
+/// The divider stays in viewport coordinates while both photos zoom underneath.
+/// Only its handle strip takes a drag; dragging the rest of the photo pans it.
+private struct ComparisonDivider: View {
+    let frame: CGRect
+    let view: CGSize
     @Binding var fraction: CGFloat
     var body: some View {
-        GeometryReader { proxy in
-            let box = Self.fitted(after.size,in:proxy.size)
-            ZStack(alignment:.topLeading) {
-                Image(nsImage:after).resizable().interpolation(.high)
-                Image(nsImage:before).resizable().interpolation(.high)
-                    .mask(alignment:.leading) { Rectangle().frame(width:box.width * fraction) }
+        let visible = frame.intersection(CGRect(origin:.zero,size:view))
+        ZStack(alignment:.topLeading) {
+            ZStack {
                 Rectangle().fill(.white).frame(width:1.5)
                     .shadow(color:.black.opacity(0.4),radius:1.5)
-                    .offset(x:box.width * fraction - 0.75)
-                Circle().fill(.white).frame(width:22,height:22)
+                Circle().fill(.white).frame(width:24,height:24)
                     .shadow(color:.black.opacity(0.35),radius:2)
                     .overlay(Image(systemName:"arrow.left.and.right").font(.system(size:10,weight:.bold)).foregroundStyle(.black.opacity(0.7)))
-                    .offset(x:box.width * fraction - 11,y:box.height / 2 - 11)
-                EditDrawer.tag("修改前")
-                EditDrawer.tag("修改后").frame(width:box.width,alignment:.trailing)
             }
-            .frame(width:box.width,height:box.height)
+            .frame(width:32,height:max(0,visible.height))
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance:0).onChanged { value in
-                fraction = min(1,max(0,value.location.x / box.width))
+            .highPriorityGesture(DragGesture(minimumDistance:0,coordinateSpace:.named("editPhotoViewport")).onChanged { value in
+                fraction = min(1,max(0,value.location.x / max(1,view.width)))
             })
-            .onTapGesture(count:2) { fraction = 0.5 }
-            .help("拖动分割线对比修改前后，双击回到中间")
-            .position(x:proxy.size.width / 2,y:proxy.size.height / 2)
+            .position(x:view.width * fraction,y:visible.midY)
+            .accessibilityLabel("对比分割线")
+            .accessibilityValue("\(Int((fraction * 100).rounded()))%")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: fraction = min(1,fraction + 0.05)
+                case .decrement: fraction = max(0,fraction - 0.05)
+                @unknown default: break
+                }
+            }
+            .help("拖动分割线对比修改前后，双击分割线回到中间")
+            EditDrawer.tag("修改前").position(x:visible.minX + 32,y:visible.minY + 12)
+            EditDrawer.tag("修改后").position(x:visible.maxX - 32,y:visible.minY + 12)
         }
-    }
-    private static func fitted(_ image: CGSize,in space: CGSize) -> CGSize {
-        guard image.width > 0,image.height > 0 else { return space }
-        let scale = min(space.width / image.width,space.height / image.height)
-        return CGSize(width:image.width * scale,height:image.height * scale)
+        .frame(width:view.width,height:view.height)
     }
 }
 
@@ -1367,6 +1215,7 @@ struct ResetSlider: NSViewRepresentable {
     var range: ClosedRange<Float>
     var step: Float
     var neutral: Float
+    var onEditingChanged: (Bool) -> Void = { _ in }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> Control {
         let slider = Control(value:Double(value),minValue:Double(range.lowerBound),maxValue:Double(range.upperBound),
@@ -1375,6 +1224,7 @@ struct ResetSlider: NSViewRepresentable {
         slider.isContinuous = true
         slider.numberOfTickMarks = 0
         slider.reset = { [weak coordinator = context.coordinator] in coordinator?.reset() }
+        slider.editingChanged = { [weak coordinator = context.coordinator] active in coordinator?.parent.onEditingChanged(active) }
         return slider
     }
     func updateNSView(_ slider: Control,context: Context) {
@@ -1396,7 +1246,10 @@ struct ResetSlider: NSViewRepresentable {
     }
     final class Control: NSSlider {
         var reset: (() -> Void)?
+        var editingChanged: ((Bool) -> Void)?
         override func mouseDown(with event: NSEvent) {
+            editingChanged?(true)
+            defer { editingChanged?(false) }
             // The first click of the pair has already gone through as an ordinary
             // one; the second puts value and knob back together.
             guard event.clickCount == 2 else { super.mouseDown(with:event); return }

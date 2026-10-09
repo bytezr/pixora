@@ -11,7 +11,7 @@ import libwebp
 enum WebPEncoder {
   static func encode(_ image: CGImage, quality: Int, properties: [String: Any]) throws -> Data {
     let width = image.width, height = image.height
-    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
     // Straight RGBA is what libwebp takes. An opaque image is the same premultiplied
     // or not, and a photo is opaque.
     guard

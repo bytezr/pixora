@@ -38,6 +38,7 @@ public struct ImageDocument {
   public let warnings: [String]
 }
 public final class Pipeline {
+  public enum WritePolicy { case replaceExisting, createNew }
   public let context: CIContext
   public static let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
   public init(software: Bool = false) {
@@ -134,22 +135,26 @@ public final class Pipeline {
     let format = configuration.output.format
     let ext =
       format == "auto"
-      ? (["jpg", "jpeg", "png", "webp"].contains(inputExtension) ? input.pathExtension : "jpg")
+      ? (["jpg", "jpeg", "png", "webp", "tif", "tiff"].contains(inputExtension) ? input.pathExtension : "jpg")
       : (format == "jpeg" ? "jpg" : format)
     return input.deletingLastPathComponent().appendingPathComponent(
       input.deletingPathExtension().lastPathComponent + suffix
     ).appendingPathExtension(ext)
   }
-  public func write(_ document: ImageDocument, to url: URL, configuration: Configuration) throws {
+  public func write(_ document: ImageDocument, to url: URL, configuration: Configuration,
+                    policy: WritePolicy = .replaceExisting) throws {
     try configuration.validate()
     guard
       url.resolvingSymlinksInPath().standardizedFileURL
         != document.source.resolvingSymlinksInPath().standardizedFileURL
     else { throw XpixError("输出不能覆盖输入文件") }
     let ext = url.pathExtension.lowercased()
-    guard ["jpg", "jpeg", "png", "webp"].contains(ext) else { throw XpixError("输出扩展名必须是 jpg/jpeg/png/webp") }
+    guard ["jpg", "jpeg", "png", "webp", "tif", "tiff"].contains(ext) else { throw XpixError("输出扩展名必须是 jpg/jpeg/png/webp/tiff") }
+    guard configuration.output.bitDepth == 8 || ["png", "tif", "tiff"].contains(ext) else {
+      throw XpixError("16 位输出需要 PNG 或 TIFF 格式")
+    }
     let configured = configuration.output.format
-    let family = ["jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp"]
+    let family = ["jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp", "tif": "tiff", "tiff": "tiff"]
     if configured != "auto" && family[configured] != family[ext] {
       throw XpixError("输出扩展名与 output.format 冲突")
     }
@@ -157,30 +162,41 @@ public final class Pipeline {
     // One final rasterization, solely at export; all operations before this are lazy CIImage recipes.
     guard
       let cg = context.createCGImage(
-        document.image, from: bounds, format: .RGBA8, colorSpace: Self.outputColorSpace)
+        document.image, from: bounds, format: configuration.output.bitDepth == 16 ? .RGBA16 : .RGBA8,
+        colorSpace: Self.colorSpace(configuration.output.colorSpace))
     else { throw XpixError("Core Image 渲染失败") }
     let temp = url.deletingLastPathComponent().appendingPathComponent(
       ".xpix-\(UUID().uuidString).\(ext)")
     defer { try? FileManager.default.removeItem(at: temp) }
     if ext == "webp" {
-      let properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
+      let properties = document.metadata.exportProperties(width: cg.width, height: cg.height, sRGB: configuration.output.colorSpace == "srgb")
       try WebPEncoder.encode(cg, quality: configuration.output.quality, properties: properties).write(to: temp)
-      guard rename(temp.path, url.path) == 0 else {
-        throw XpixError("保存失败：\(String(cString: strerror(errno)))")
-      }
+      try commit(temp, to: url, policy: policy)
       return
     }
     guard
       let destination = CGImageDestinationCreateWithURL(
-        temp as CFURL, (ext == "png" ? UTType.png.identifier : UTType.jpeg.identifier) as CFString,
+        temp as CFURL, (ext == "png" ? UTType.png.identifier : (["tif", "tiff"].contains(ext) ? UTType.tiff.identifier : UTType.jpeg.identifier)) as CFString,
         1, nil)
     else { throw XpixError("不能创建输出：\(url.path)") }
-    var properties = document.metadata.exportProperties(width: cg.width, height: cg.height)
+    var properties = document.metadata.exportProperties(width: cg.width, height: cg.height, sRGB: configuration.output.colorSpace == "srgb")
     properties[kCGImageDestinationLossyCompressionQuality as String] =
       Double(configuration.output.quality) / 100
     CGImageDestinationAddImage(destination, cg, properties as CFDictionary)
     guard CGImageDestinationFinalize(destination) else { throw XpixError("图像编码失败") }
-    guard rename(temp.path, url.path) == 0 else {
+    try commit(temp, to: url, policy: policy)
+  }
+  public static func colorSpace(_ name: String) -> CGColorSpace {
+    let profile = name == "display-p3" ? CGColorSpace.displayP3 : (name == "adobe-rgb" ? CGColorSpace.adobeRGB1998 : CGColorSpace.sRGB)
+    return CGColorSpace(name: profile)!
+  }
+  private func commit(_ temporary: URL, to destination: URL, policy: WritePolicy) throws {
+    // Both paths are in the same directory. RENAME_EXCL closes the race between
+    // choosing a free filename and publishing the complete encoded image.
+    let result = policy == .createNew
+      ? renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL))
+      : rename(temporary.path, destination.path)
+    guard result == 0 else {
       throw XpixError("保存失败：\(String(cString: strerror(errno)))")
     }
   }

@@ -14,9 +14,11 @@
 		63E7366352E825AB48081B0B /* EditDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A2809C49CB288FB4C2AE45A /* EditDrawer.swift */; };
 		657C58F1478CF0CE0062DF90 /* PhotoCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BDD66236F09BAE58FC1EFA3 /* PhotoCommands.swift */; };
 		6E81E9684146BD4220A35849 /* CurveAdjustment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 769C47886BF877F16A2CD235 /* CurveAdjustment.swift */; };
+		82C924EEB9D9D9C93116DF50 /* ScanDiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5FC3EB5A611F80661DEA20 /* ScanDiagnosticsView.swift */; };
 		A2435444FDEFC1425A9FEBCF /* PhotoGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 077A4487FEF2CE35CD54224E /* PhotoGrid.swift */; };
-		A748A57DC0E7989224F1E970 /* XpixCore in Frameworks */ = {isa = PBXBuildFile; productRef = A4CE66E6858D1EA764D5C1B5 /* XpixCore */; };
+		A748A57DC0E7989224F1E970 /* PhotoWorkflow in Frameworks */ = {isa = PBXBuildFile; productRef = 7ACCC413BE0A8E0A85FAA2E3 /* PhotoWorkflow */; };
 		AB9FC6C1B0A3222E5F3B346F /* PhotoExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6744B66D732C36A9848C6C0 /* PhotoExport.swift */; };
+		B0384BA3661B7469ED4D7E5A /* XpixCore in Frameworks */ = {isa = PBXBuildFile; productRef = A4CE66E6858D1EA764D5C1B5 /* XpixCore */; };
 		BC357BD19F5AA62AF46FC135 /* MaskControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C382244AFF27E346890603 /* MaskControls.swift */; };
 		BE60C84F6CE4B7FCC22408CC /* PhotoLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = 2EB3C4F9E86EA0A2CAF587AD /* PhotoLibrary */; };
 		C2A4AD065132FED165827CD1 /* HistogramPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A317490BE44D991AC2A2BA3F /* HistogramPanel.swift */; };
@@ -47,6 +49,7 @@
 		D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XpixAppDelegate.swift; sourceTree = "<group>"; };
 		E323D866F2C4F80E2FC0F47B /* EditHistoryCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditHistoryCommands.swift; sourceTree = "<group>"; };
 		E6744B66D732C36A9848C6C0 /* PhotoExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoExport.swift; sourceTree = "<group>"; };
+		FA5FC3EB5A611F80661DEA20 /* ScanDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanDiagnosticsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -55,7 +58,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				BE60C84F6CE4B7FCC22408CC /* PhotoLibrary in Frameworks */,
-				A748A57DC0E7989224F1E970 /* XpixCore in Frameworks */,
+				A748A57DC0E7989224F1E970 /* PhotoWorkflow in Frameworks */,
+				B0384BA3661B7469ED4D7E5A /* XpixCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -112,6 +116,7 @@
 				E6744B66D732C36A9848C6C0 /* PhotoExport.swift */,
 				077A4487FEF2CE35CD54224E /* PhotoGrid.swift */,
 				115532729915D3F5AB2BC507 /* PhotoInspector.swift */,
+				FA5FC3EB5A611F80661DEA20 /* ScanDiagnosticsView.swift */,
 				01F44DEAAD247CFE29014643 /* ShortcutsView.swift */,
 				3583B32ED34EA2AB7ADD042A /* XpixApp.swift */,
 				D94ABA4016F06C253B970C96 /* XpixAppDelegate.swift */,
@@ -138,6 +143,7 @@
 			name = XpixNative;
 			packageProductDependencies = (
 				2EB3C4F9E86EA0A2CAF587AD /* PhotoLibrary */,
+				7ACCC413BE0A8E0A85FAA2E3 /* PhotoWorkflow */,
 				A4CE66E6858D1EA764D5C1B5 /* XpixCore */,
 			);
 			productName = XpixNative;
@@ -209,6 +215,7 @@
 				AB9FC6C1B0A3222E5F3B346F /* PhotoExport.swift in Sources */,
 				A2435444FDEFC1425A9FEBCF /* PhotoGrid.swift in Sources */,
 				E4B6AFF6ECBF8C0BB0270DD2 /* PhotoInspector.swift in Sources */,
+				82C924EEB9D9D9C93116DF50 /* ScanDiagnosticsView.swift in Sources */,
 				60040A4EA30C408A7579F8F7 /* ShortcutsView.swift in Sources */,
 				4C6AECC3A813837F086CE22E /* XpixApp.swift in Sources */,
 				EC5C52368C3ADF76CFFA15A1 /* XpixAppDelegate.swift in Sources */,
@@ -425,6 +432,10 @@
 		2EB3C4F9E86EA0A2CAF587AD /* PhotoLibrary */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PhotoLibrary;
+		};
+		7ACCC413BE0A8E0A85FAA2E3 /* PhotoWorkflow */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PhotoWorkflow;
 		};
 		A4CE66E6858D1EA764D5C1B5 /* XpixCore */ = {
 			isa = XCSwiftPackageProductDependency;

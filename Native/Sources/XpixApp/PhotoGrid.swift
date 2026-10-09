@@ -1,13 +1,14 @@
 import SwiftUI
 import AppKit
 import PhotoLibrary
+import PhotoWorkflow
 
 struct PhotoGrid: NSViewRepresentable {
     var assets: [Asset]
     var folders: [BrowserFolder]
     @Binding var selection: Set<String>
     var thumbnailSize: Double
-    let service: ThumbnailService
+    let service: AssetPreviewService
     /// Vertical is the thumbnail grid; horizontal is the gallery's filmstrip. Both
     /// draw the same cells from the same assets, so a mark or a selection made in
     /// one view is already correct in the other.
@@ -27,6 +28,7 @@ struct PhotoGrid: NSViewRepresentable {
     var key: (NSEvent) -> Bool
     var rename: (Asset) -> Void
     var trash: () -> Void
+    var locate: (Asset) -> Void = { _ in }
     var count: Int { folders.count + assets.count }
     func id(at index: Int) -> String { index < folders.count ? folders[index].id : assets[index-folders.count].id }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -62,14 +64,16 @@ struct PhotoGrid: NSViewRepresentable {
     private struct ItemStamp { var id: String; var content: String; var marks: String }
     private func stamps(_ value: PhotoGrid) -> [ItemStamp] {
         value.folders.map { ItemStamp(id:$0.id,content:$0.path,marks:"") }
-            + value.assets.map { ItemStamp(id:$0.id,content:"\($0.path):\($0.modified):\($0.missing)",
+            + value.assets.map { ItemStamp(id:$0.id,content:"\($0.path):\($0.previewKey):\($0.missing)",
                                           marks:"\($0.rating):\($0.flag):\($0.label)") }
     }
     func updateNSView(_ scroll: NSScrollView,context: Context) {
         let old = context.coordinator.parent; context.coordinator.parent = self
         guard let grid = scroll.documentView as? KeyboardCollectionView, let layout = grid.collectionViewLayout as? NSCollectionViewFlowLayout else { return }
         context.coordinator.updating = true
-        layout.itemSize = NSSize(width:thumbnailSize,height:thumbnailSize + 28)
+        let resized = old.thumbnailSize != thumbnailSize
+        let itemSize = NSSize(width:thumbnailSize,height:thumbnailSize + (axis == .horizontal ? 44 : 28))
+        if layout.itemSize != itemSize { layout.itemSize = itemSize; layout.invalidateLayout() }
         if scroll.contentInsets.top != topInset || scroll.contentInsets.bottom != bottomInset {
             scroll.contentInsets = NSEdgeInsets(top:topInset,left:0,bottom:bottomInset,right:0)
             scroll.scrollerInsets = NSEdgeInsets(top:topInset,left:0,bottom:bottomInset,right:0)
@@ -87,7 +91,7 @@ struct PhotoGrid: NSViewRepresentable {
             for (index,pair) in zip(previous,current).enumerated() {
                 let path = IndexPath(item:index,section:0)
                 if pair.0.content != pair.1.content { reload.insert(path) }
-                else if pair.0.marks != pair.1.marks, index >= folders.count,
+                else if pair.0.marks != pair.1.marks || resized, index >= folders.count,
                         let cell = grid.item(at:path) as? PhotoCell {
                     cell.updateMarks(assets[index - folders.count],width:thumbnailSize)
                 }
@@ -103,7 +107,8 @@ struct PhotoGrid: NSViewRepresentable {
         if grid.selectionIndexPaths != wanted { grid.selectionIndexPaths = wanted }
         // The filmstrip must follow a selection made anywhere else — the stage above
         // it, the grid before the view was switched, or the arrow keys.
-        if axis == .horizontal, old.selection != selection, !wanted.isEmpty {
+        if axis == .horizontal, old.selection != selection || resized, !wanted.isEmpty {
+            grid.layoutSubtreeIfNeeded()
             grid.scrollToItems(at:grid.selectionIndexPaths,scrollPosition:.centeredHorizontally)
         }
         if old.resetToken != resetToken {
@@ -130,6 +135,7 @@ struct PhotoGrid: NSViewRepresentable {
         func collectionView(_ collectionView: NSCollectionView,numberOfItemsInSection section: Int) -> Int { parent.count }
         func collectionView(_ collectionView: NSCollectionView,itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
             let cell = collectionView.makeItem(withIdentifier:NSUserInterfaceItemIdentifier("photo"),for:indexPath) as! PhotoCell
+            cell.configureCaption(filmstrip:parent.axis == .horizontal)
             if indexPath.item < parent.folders.count { cell.configure(folder:parent.folders[indexPath.item]) }
             else {
                 let asset = parent.assets[indexPath.item-parent.folders.count]
@@ -143,7 +149,10 @@ struct PhotoGrid: NSViewRepresentable {
         /// callback arrives inside an update pass, trips SwiftUI's publishing warning.
         func publish(_ grid: NSCollectionView) {
             guard !updating else { return }
-            let ids = Set(grid.selectionIndexPaths.compactMap { $0.item < parent.count ? parent.id(at:$0.item) : nil })
+            let visible = Set(grid.selectionIndexPaths.compactMap { $0.item < parent.count ? parent.id(at:$0.item) : nil })
+            let modifiers = NSApplication.shared.currentEvent?.modifierFlags ?? []
+            let ids = GridSelection.mergingPages(parent.selection,visibleIDs:Set((0..<parent.count).map { parent.id(at:$0) }),
+                                                visibleSelection:visible,extend:modifiers.contains(.command) || modifiers.contains(.shift))
             guard ids != parent.selection else { return }
             parent.selection = ids
         }
@@ -168,6 +177,10 @@ struct PhotoGrid: NSViewRepresentable {
             }
             let asset = parent.assets[index-parent.folders.count]
             if !parent.selection.contains(asset.id) { parent.selection = [asset.id] }
+            if asset.missing {
+                menu.addItem(ActionMenuItem(title:"定位丢失文件…") { self.parent.locate(asset) })
+                return menu
+            }
             for (title,action) in [("查看", { self.parent.open(asset) }), ("编辑", { self.parent.edit(asset) }), ("在 Finder 中显示", { NSWorkspace.shared.activateFileViewerSelecting([asset.url]) }), ("用默认应用打开", { NSWorkspace.shared.open(asset.url); return () }), ("重命名…", { self.parent.rename(asset) }), ("移到废纸篓…", { self.parent.trash() })] {
                 menu.addItem(ActionMenuItem(title:title,action:action))
             }
@@ -213,7 +226,7 @@ final class KeyboardCollectionView: NSCollectionView {
     /// The item a ⇧-click measures its run from: the last one clicked without it.
     private var anchor: Int?
     override func keyDown(with event: NSEvent) {
-        if event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command, event.charactersIgnoringModifiers == "a" { selectAll(nil); return }
+        if event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command, event.charactersIgnoringModifiers == "a" { selectAll(nil); selectionChanged?(); return }
         if event.keyCode == 36 || event.charactersIgnoringModifiers == " " {
             if let index = selectionIndexPaths.sorted(by: { $0.item < $1.item }).first { openAction?(index.item); return }
         }
@@ -237,6 +250,7 @@ final class KeyboardCollectionView: NSCollectionView {
             return
         }
         super.mouseDown(with:event)
+        selectionChanged?()
         anchor = GridSelection.anchor(after:index.item,extend:extend,previous:anchor)
         if event.clickCount == 2 { doubleClickAction?(index.item) }
     }
@@ -248,6 +262,7 @@ final class KeyboardCollectionView: NSCollectionView {
 final class PhotoTileView: NSView {
     let picture = NSImageView()
     let caption = NSTextField(labelWithString:"")
+    var captionBand: CGFloat = 28
     /// The mark band: flag on the left, colour label in the middle, rating on the
     /// right. Three stacks rather than one, so each mark keeps its place whatever
     /// the others are set to.
@@ -295,7 +310,6 @@ final class PhotoTileView: NSView {
     override func layout() {
         super.layout()
         let inset: CGFloat = isFolder ? 26 : 2
-        let captionBand: CGFloat = 28
         // All the chrome is on one side: the marks sit directly above the file name and
         // the photo is aligned to its bottom edge, so the distance between a photo and
         // its own marks is the same whatever its aspect ratio, and every bit of slack
@@ -305,7 +319,7 @@ final class PhotoTileView: NSView {
         let markRow = isFolder ? 0 : metrics.height
         picture.frame = NSRect(x:inset,y:captionBand + markRow + (isFolder ? 15 : 0),width:max(1,bounds.width-inset*2),
                                height:max(1,bounds.height - captionBand - markRow - 2 - (isFolder ? 30 : 0)))
-        caption.frame = NSRect(x:4,y:5,width:max(1,bounds.width-8),height:18)
+        caption.frame = NSRect(x:4,y:5,width:max(1,bounds.width-8),height:captionBand - 10)
         let margin = metrics.inset
         let available = max(0,bounds.width - margin*2)
         let gap = metrics.spacing * 2
@@ -392,6 +406,12 @@ final class PhotoCell: NSCollectionViewItem {
     override func loadView() { view = PhotoTileView(frame:.zero) }
     override var isSelected: Bool { didSet { tile.isSelected = isSelected } }
     override func prepareForReuse() { task?.cancel(); tile.picture.image = nil; super.prepareForReuse() }
+    func configureCaption(filmstrip: Bool) {
+        tile.captionBand = filmstrip ? 44 : 28
+        tile.caption.maximumNumberOfLines = filmstrip ? 2 : 1
+        tile.caption.lineBreakMode = filmstrip ? .byWordWrapping : .byTruncatingMiddle
+        tile.needsLayout = true
+    }
     private func reset() {
         task?.cancel(); tile.picture.toolTip = nil; tile.picture.contentTintColor = nil
     }
@@ -438,7 +458,7 @@ final class PhotoCell: NSCollectionViewItem {
     }
     /// Marking from the grid is keyboard, marking bar and context menu only; the
     /// tile itself just reports the marks.
-    func configure(_ asset: Asset,service: ThumbnailService,width: CGFloat) {
+    func configure(_ asset: Asset,service: AssetPreviewService,width: CGFloat) {
         reset(); tile.isFolder = false; tile.caption.stringValue = asset.name; tile.toolTip = asset.name
         tile.picture.imageAlignment = .alignBottom
         updateMarks(asset,width:width)

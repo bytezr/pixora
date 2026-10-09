@@ -11,6 +11,8 @@ public actor EditArchive {
   private let directory: URL
   private var revisions: [String:Int] = [:]
   public init(directory: URL) { self.directory = directory }
+  public func contains(id: String) throws -> Bool { FileManager.default.fileExists(atPath:try url(id).path) }
+  public func resetRevisions() { revisions = [:] }
   private func url(_ id: String) throws -> URL {
     guard let uuid = UUID(uuidString:id) else { throw XpixError("无效的照片标识") }
     try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)

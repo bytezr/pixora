@@ -3,13 +3,14 @@ import Foundation
 /// Writes the marks out as XMP sidecars beside the originals. Pixora keeps its
 /// marks in its own index and never modifies a photo, so a sidecar is the only
 /// way a rating can reach Lightroom, Camera Raw, Bridge or Capture One. The
-/// export is one-way on purpose: nothing is read back, and the index stays the
-/// single source of truth for what a photo is marked.
+/// export is one-way: existing packets are read only to preserve foreign fields;
+/// their marks are not imported into the index.
 public actor PhotoMarkExport {
     public struct Report: Sendable {
         public var written = 0
         /// One line per failure, already phrased for the user.
         public var failures: [String] = []
+        public var cancelled = false
     }
     public init() {}
 
@@ -61,21 +62,47 @@ public actor PhotoMarkExport {
         asset.rating != 0 || asset.flag != 0 || asset.label != 0
     }
 
-    public func export(_ assets: [Asset], progress: (@Sendable (Int, Int) async -> Void)? = nil) async -> Report {
+    public func export(_ assets: [Asset], includeUnmarked: Bool = false,
+                       progress: (@Sendable (Int, Int) async -> Void)? = nil) async -> Report {
         var report = Report()
-        let targets = assets.filter(Self.carriesMarks)
+        let targets = assets.filter { includeUnmarked || Self.carriesMarks($0) }
+        let destinations = Dictionary(grouping:targets) { Self.sidecar(for:$0).standardizedFileURL.path.lowercased() }
         for (index, asset) in targets.enumerated() {
-            if Task.isCancelled { break }
+            if Task.isCancelled { report.cancelled = true; break }
+            guard (0...5).contains(asset.rating), (-1...1).contains(asset.flag), (0...5).contains(asset.label) else {
+                report.failures.append("\(asset.name)：评分、旗标或色标无效，未写入")
+                await progress?(index + 1,targets.count)
+                continue
+            }
             let destination = Self.sidecar(for: asset)
+            guard destinations[destination.standardizedFileURL.path.lowercased()]?.count == 1 else {
+                report.failures.append("\(asset.name)：多个照片共用同名 XMP，未写入")
+                await progress?(index + 1,targets.count)
+                continue
+            }
             var coordinationError: NSError?
             var writeError: Error?
+            var wrote = false
             NSFileCoordinator().coordinate(writingItemAt: destination, options: [], error: &coordinationError) { url in
-                do { try Data(Self.document(for: asset).utf8).write(to: url, options: .atomic) }
+                do {
+                    let exists = FileManager.default.fileExists(atPath:url.path)
+                    // Explicitly clearing marks updates existing files; it does not
+                    // create empty sidecars for otherwise unmarked photographs.
+                    guard exists || Self.carriesMarks(asset) else { return }
+                    if exists {
+                        let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max
+                        guard size <= 2 * 1024 * 1024 else { throw LibraryError.image("XMP 文件过大，原文件已保留") }
+                    }
+                    let data = exists ? try XMPMarkMerge.merge(Data(contentsOf:url),marks:asset)
+                        : Data(Self.document(for:asset).utf8)
+                    try data.write(to:url,options:.atomic)
+                    wrote = true
+                }
                 catch { writeError = error }
             }
             if let error = coordinationError ?? writeError as NSError? {
                 report.failures.append("\(asset.name)：\(error.localizedDescription)")
-            } else {
+            } else if wrote {
                 report.written += 1
             }
             await progress?(index + 1, targets.count)

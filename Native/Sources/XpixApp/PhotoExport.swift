@@ -2,180 +2,8 @@ import SwiftUI
 import AppKit
 import PhotoLibrary
 import XpixConfig
+import PhotoWorkflow
 import XpixCore
-
-/// Export runs the CLI's own processing core — the app links `XpixCore` rather
-/// than copying it, so a film preset means the same thing in both places and
-/// there is one implementation to fix. Presets are built in and the watermark is
-/// text, so nothing here needs a file from outside the sandbox.
-actor PhotoExportService {
-    struct Report: Sendable {
-        var written = 0
-        var failures: [String] = []
-    }
-    private let pipeline = Pipeline()
-    /// The photo, read once and shrunk once, kept for the preview grid: every
-    /// preset is then applied to the small version instead of re-reading a RAW
-    /// file six times.
-    private var previewSource: (id: String,pixels: CGFloat,image: CIImage)?
-    /// Edits carried in from the edit drawer, by asset: exported through the edit,
-    /// and previewed from the frame the edit drawer last rendered rather than
-    /// from the file, so the drawer opens on the photo as it was left.
-    private var edits: [String:(grade: ColorGrade,preview: CGImage?)] = [:]
-    func carry(_ edits: [String:(grade: ColorGrade,preview: CGImage?)]) {
-        self.edits = edits
-        previewSource = nil
-    }
-    /// EXIF variables are read from the file, so a watermark being typed would
-    /// reopen the photo on every keystroke without this.
-    private var variablesCache: (id: String,values: [String:String])?
-
-    /// The preset, and only the preset. The watermark is drawn over the preview by
-    /// the view instead of being rendered into it: it is the thing being dragged
-    /// and typed, and a CoreImage round trip per keystroke is not a live preview.
-    func preview(_ asset: Asset,preset: FilmSimulation?,pixels: CGFloat) -> NSImage? {
-        guard let source = try? small(asset,pixels:pixels) else { return nil }
-        var image = source
-        if let preset { image = (try? preset.apply(to:image)) ?? image }
-        guard let cg = pipeline.context.createCGImage(image,from:image.extent) else { return nil }
-        return NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height))
-    }
-    /// A rendered template, and what went wrong if anything did. An unknown
-    /// variable throws rather than rendering empty, and a template that silently
-    /// showed its own source would leave someone staring at `{{.Model}}` in their
-    /// photo wondering why — so the reason comes back with the text.
-    struct Rendered: Sendable {
-        var text = ""
-        var problem: String?
-    }
-    /// The watermark and the output name as the export will render them, for the
-    /// view to show. One engine renders both, here and on the way out.
-    func rendered(_ template: String,for asset: Asset,preset: String) -> Rendered {
-        guard !template.isEmpty else { return Rendered() }
-        do { return Rendered(text:try Template().render(template,variables:variables(asset,preset:preset))) }
-        catch { return Rendered(text:template,problem:error.localizedDescription) }
-    }
-    /// Every offered variable rendered against this photo in one pass, so the
-    /// insert menu can show what each one is actually worth here. One render for
-    /// the lot: they share a variable table and the engine is cheap, the file read
-    /// behind it is not.
-    func values(of tokens: [String],for asset: Asset,preset: String) -> [String:String] {
-        let separator = "\u{1}"
-        guard let rendered = try? Template().render(tokens.joined(separator:separator),
-                                                    variables:variables(asset,preset:preset))
-        else { return [:] }
-        let parts = rendered.components(separatedBy:separator)
-        guard parts.count == tokens.count else { return [:] }
-        return Dictionary(uniqueKeysWithValues:zip(tokens,parts))
-    }
-
-    func export(_ assets: [Asset],settings: ExportSettings,configuration: Configuration,
-                to folder: URL,progress: (@Sendable (Int,Int) async -> Void)? = nil) async -> Report {
-        var report = Report()
-        var used: Set<String> = []
-        let preset = settings.preset.isEmpty ? nil : try? FilmSimulation.named(settings.preset)
-        for (index,asset) in assets.enumerated() {
-            if Task.isCancelled { break }
-            do {
-                var document = try edits[asset.id].map { try PhotoEditService.edited(asset,grade:$0.grade,pipeline:pipeline) }
-                    ?? pipeline.open(asset.url)
-                var operations: [any ImageOperation] = []
-                if let preset { operations.append(preset) }
-                if settings.marksPhotos {
-                    // The same variables the filename gets, so a template that
-                    // previews cannot fail here for having been given less.
-                    var values = document.metadata.variables
-                    values["name"] = asset.url.deletingPathExtension().lastPathComponent
-                    values["preset"] = settings.preset
-                    values["index"] = String(index + 1)
-                    let text = try Template().render(settings.watermark,variables:values)
-                    operations.append(Watermark(text:text,position:configuration.watermark.position,
-                                                opacity:configuration.watermark.opacity,
-                                                configuration:configuration.watermark))
-                }
-                try pipeline.apply(operations,to:&document)
-                let url = try destination(for:asset,index:index,settings:settings,
-                                          configuration:configuration,folder:folder,used:&used)
-                try pipeline.write(document,to:url,configuration:configuration)
-                report.written += 1
-            } catch {
-                report.failures.append("\(asset.name)：\(error.localizedDescription)")
-            }
-            await progress?(index + 1,assets.count)
-        }
-        return report
-    }
-
-    /// The filename comes from the same template engine as the watermark, which is
-    /// what makes batch renaming fall out of exporting rather than being a second
-    /// feature. A template that renders to the same name twice would silently drop
-    /// photos, so a collision gets a suffix instead.
-    private func destination(for asset: Asset,index: Int,settings: ExportSettings,
-                             configuration: Configuration,folder: URL,used: inout Set<String>) throws -> URL {
-        var variables = variables(asset,preset:settings.preset)
-        variables["index"] = String(index + 1)
-        let rendered = try Template().render(settings.filename,variables:variables)
-        // `{{.preset}}` renders empty with no preset chosen, which would leave a
-        // name ending in an underscore or nothing at all.
-        let cleaned = rendered.trimmingCharacters(in:CharacterSet(charactersIn:" _-"))
-        let base = cleaned.isEmpty ? asset.url.deletingPathExtension().lastPathComponent : cleaned
-        let ext = ["png","webp"].contains(configuration.output.format) ? configuration.output.format : "jpg"
-        var name = base
-        var suffix = 1
-        while used.contains(name.lowercased()) {
-            suffix += 1
-            name = "\(base)-\(suffix)"
-        }
-        used.insert(name.lowercased())
-        return folder.appendingPathComponent(name).appendingPathExtension(ext)
-    }
-
-    /// The name the first photo would be written as, by the rule the export itself
-    /// uses, extension included: a filename template is guesswork without it.
-    func exampleName(for asset: Asset,settings: ExportSettings,configuration: Configuration) -> Rendered {
-        var used: Set<String> = []
-        do {
-            let url = try destination(for:asset,index:0,settings:settings,configuration:configuration,
-                                      folder:URL(fileURLWithPath:"/"),used:&used)
-            return Rendered(text:url.lastPathComponent)
-        } catch {
-            return Rendered(problem:error.localizedDescription)
-        }
-    }
-
-    /// EXIF variables plus the two the app adds, so one template engine serves the
-    /// watermark and the output name alike.
-    private func variables(_ asset: Asset,preset: String) -> [String:String] {
-        var variables: [String:String]
-        if let variablesCache,variablesCache.id == asset.id { variables = variablesCache.values }
-        else {
-            variables = (try? pipeline.open(asset.url).metadata.variables) ?? [:]
-            variablesCache = (asset.id,variables)
-        }
-        variables["name"] = asset.url.deletingPathExtension().lastPathComponent
-        variables["preset"] = preset
-        // The real one is filled in per photo when the name is built; here it
-        // stands for "the first one", so a preview has something to show.
-        variables["index"] = "1"
-        return variables
-    }
-
-    private func small(_ asset: Asset,pixels: CGFloat) throws -> CIImage {
-        // The size is part of the key: keyed on the asset alone, the 1800 px
-        // source made for the big preview was handed back to the six thumbnails,
-        // which then filtered a full-size image six times over.
-        if let previewSource,previewSource.id == asset.id,previewSource.pixels == pixels { return previewSource.image }
-        let source: CIImage
-        if let frame = edits[asset.id]?.preview { source = CIImage(cgImage:frame) }
-        else if let grade = edits[asset.id]?.grade { source = try PhotoEditService.edited(asset,grade:grade,pipeline:pipeline).image }
-        else { source = try pipeline.open(asset.url).image }
-        let extent = source.extent
-        let scale = min(1,pixels / max(extent.width,extent.height))
-        let image = source.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
-        previewSource = (asset.id,pixels,image)
-        return image
-    }
-}
 
 /// A drawer rather than a sheet: exporting is a workspace, not a question. It
 /// slides in over the content column only — the sidebar stays put and in reach —
@@ -277,7 +105,7 @@ struct ExportDrawer: View {
     }
     private var renderKey: String {
         [model.exportSettings.watermark,model.exportSettings.filename,
-         model.exportSettings.preset,model.exportOutput.output.format,subject?.id ?? ""].joined(separator:"\u{1}")
+         model.exportSettings.preset,model.exportOutput.output.format,subject?.previewKey ?? ""].joined(separator:"\u{1}")
     }
     /// Floats where the marking bar floated over the grid, on the same metrics, so
     /// the bar that left and the bar that arrived occupy one position. 返回 and
@@ -676,8 +504,17 @@ struct ExportDrawer: View {
         section("输出") {
             VStack(alignment:.leading,spacing:6) {
                 Picker("格式",selection:formatBinding) {
-                    Text("JPEG").tag("jpg"); Text("PNG").tag("png"); Text("WebP").tag("webp")
+                    Text("JPEG").tag("jpg"); Text("PNG").tag("png"); Text("WebP").tag("webp"); Text("TIFF").tag("tiff")
                 }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("输出格式")
+                Picker("位深",selection:$model.exportOutput.output.bitDepth) {
+                    Text("8 位").tag(8)
+                    if ["png","tiff"].contains(model.exportOutput.output.format) { Text("16 位").tag(16) }
+                }
+                Picker("色彩空间",selection:$model.exportOutput.output.colorSpace) {
+                    Text("sRGB").tag("srgb")
+                    Text("Display P3").tag("display-p3")
+                    Text("Adobe RGB (1998)").tag("adobe-rgb")
+                }
                 // Four steps, not a hundred: a stepped slider draws a tick per step
                 // and 1–100 turned the control into a hairline ruler nobody could
                 // read, to set a number nobody can see the difference between.
@@ -690,7 +527,7 @@ struct ExportDrawer: View {
                     Text(qualityCaption).font(.caption2).foregroundStyle(.tertiary)
                 }
                 // PNG is lossless; the control would do nothing.
-                .disabled(model.exportOutput.output.format == "png")
+                .disabled(["png","tiff"].contains(model.exportOutput.output.format))
             }
         }
     }
@@ -716,8 +553,8 @@ struct ExportDrawer: View {
     /// The stored format is the CLI's, which also knows `auto` and `jpeg`; the
     /// picker offers the three the exporter actually writes.
     private var formatBinding: Binding<String> {
-        Binding(get:{ ["png","webp"].contains(model.exportOutput.output.format) ? model.exportOutput.output.format : "jpg" },
-                set:{ model.exportOutput.output.format = $0 })
+        Binding(get:{ ["png","webp","tiff"].contains(model.exportOutput.output.format) ? model.exportOutput.output.format : "jpg" },
+                set:{ model.exportOutput.output.format = $0; if !["png","tiff"].contains($0) { model.exportOutput.output.bitDepth = 8 } })
     }
     /// A file written by hand can hold any number; the picker shows the step it is
     /// nearest to rather than blanking out, and only writes a number when tapped.

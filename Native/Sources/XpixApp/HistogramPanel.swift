@@ -25,7 +25,7 @@ struct HistogramPanel: View {
                 .disabled(shown == nil).accessibilityLabel("直方图通道")
         }.frame(height:ChromeMetrics.histogramPanel)
             .padding(.horizontal,12).padding(.bottom,8)
-            .task(id:subject.map { "\($0.id):\($0.modified)" } ?? "") { await load() }
+            .task(id:subject.map { $0.previewKey } ?? "") { await load() }
     }
     private var plate: some View {
         ZStack {

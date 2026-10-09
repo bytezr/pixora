@@ -7,7 +7,7 @@ import PhotoLibrary
     private let result: Result<LibraryModel,Error>
     init() { result = Result { try LibraryModel() } }
     var body: some Scene {
-        WindowGroup("Pixora") {
+        Window("Pixora",id:"library") {
             switch result {
             case .success(let model): LibraryView(model:model).frame(minWidth:1050,minHeight:650)
             case .failure(let error): ContentUnavailableView("无法打开照片库",systemImage:"exclamationmark.triangle",description:Text(error.localizedDescription))
@@ -52,13 +52,28 @@ struct LibraryView: View {
             }
         }
         .task { await model.start() }
-        .onChange(of:model.query.search) { reload() }
+        .sheet(item:$model.scanDiagnostics) { report in
+            ScanDiagnosticsView(report:report,canRetry:model.canMaintainLibrary,
+                                retry:model.retryFailedFiles,rescan:{ model.scan() })
+        }
+        .onChange(of:model.versionChoice) { reload() }
+        .task(id:[model.query.search,model.query.camera,model.query.lens]) {
+            do {
+                try await Task.sleep(for:.milliseconds(250))
+                try Task.checkCancellation()
+                await model.refresh(resetPage:true)
+            } catch is CancellationError {} catch {}
+        }
         .onChange(of:model.query.minimumRating) { reload() }
         .onChange(of:model.query.flag) { reload() }
         .onChange(of:model.query.label) { reload() }
         .onChange(of:model.query.sort) { reload() }
         .onChange(of:model.query.scope) { reload() }
         .onChange(of:model.query.tag) { reload() }
+        .onChange(of:model.query.availability) { reload() }
+        .onChange(of:model.query.format) { reload() }
+        .onChange(of:model.query.captureDateFrom) { reload() }
+        .onChange(of:model.query.captureDateThrough) { reload() }
         .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
             Button("移除资料库目录",role:.destructive) { if let root = pendingRemoval { model.remove(root) }; pendingRemoval = nil }
@@ -152,9 +167,42 @@ struct LibraryView: View {
                 Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
                 if !model.query.search.isEmpty { Button("清除搜索") { model.query.search = "" } }
             }
+            Section("拍摄条件") {
+                TextField("相机名称",text:$model.query.camera).textFieldStyle(.roundedBorder).accessibilityLabel("按相机名称筛选")
+                TextField("镜头名称",text:$model.query.lens).textFieldStyle(.roundedBorder).accessibilityLabel("按镜头名称筛选")
+                control("格式") {
+                    Picker("图片格式",selection:$model.query.format) {
+                        Text("全部").tag(PhotoFormat?.none)
+                        ForEach(PhotoFormat.allCases) { format in Text(format.title).tag(PhotoFormat?(format)) }
+                    }
+                }
+                Toggle("拍摄日期范围",isOn:Binding(get:{ model.query.captureDateFrom != nil || model.query.captureDateThrough != nil },set:{ enabled in
+                    let today = PhotoQuery.captureDate(Date())
+                    model.query.captureDateFrom = enabled ? today : nil
+                    model.query.captureDateThrough = enabled ? today : nil
+                }))
+                if model.query.captureDateFrom != nil || model.query.captureDateThrough != nil {
+                    DatePicker("从",selection:captureDateBinding(\.captureDateFrom),displayedComponents:.date)
+                    DatePicker("至",selection:captureDateBinding(\.captureDateThrough),displayedComponents:.date)
+                }
+                if !model.query.camera.isEmpty || !model.query.lens.isEmpty || model.query.format != nil || model.query.captureDateFrom != nil || model.query.captureDateThrough != nil {
+                    Button("清除拍摄条件") {
+                        model.query.camera = ""; model.query.lens = ""; model.query.format = nil
+                        model.query.captureDateFrom = nil; model.query.captureDateThrough = nil
+                    }
+                }
+            }
         }.listStyle(.sidebar)
             .onAppear { searchFocused = true }
             .onChange(of:model.searchFocusRequest) { searchFocused = true }
+    }
+    private func captureDateBinding(_ key: WritableKeyPath<PhotoQuery,String?>) -> Binding<Date> {
+        Binding(get:{ model.query[keyPath:key].flatMap { PhotoQuery.date(from:$0) } ?? Date() },set:{ date in
+            let value = PhotoQuery.captureDate(date)
+            model.query[keyPath:key] = value
+            if key == \.captureDateFrom, let through = model.query.captureDateThrough, value > through { model.query.captureDateThrough = value }
+            if key == \.captureDateThrough, let from = model.query.captureDateFrom, value < from { model.query.captureDateFrom = value }
+        })
     }
     /// One row shape for every navigator control: a fixed label column and a
     /// control that takes all the rest. Left to themselves the pop-ups size to
@@ -198,7 +246,12 @@ struct LibraryView: View {
                 control("色标") {
                     Picker("色标",selection:$model.query.label) { Text("全部").tag(Int?.none); ForEach(0...5,id:\.self) { Text(labelNames[$0]).tag(Int?($0)) } }
                 }
-                Button("清除筛选") { model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil }
+                control("文件") {
+                    Picker("文件状态",selection:$model.query.availability) {
+                        ForEach(PhotoAvailability.allCases) { state in Text(state.title).tag(state) }
+                    }
+                }
+                Button("清除筛选",action:model.clearFilters)
                     .disabled(!model.filtersActive)
             }
         }.listStyle(.sidebar)
@@ -449,7 +502,7 @@ struct LibraryView: View {
                       topInset:ChromeMetrics.top,bottomInset:ChromeMetrics.bottom,
                       resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
                       open:{ model.inspect($0) },edit:{ model.edit($0) },
-                      openFolder:{ model.openFolder($0) },key:handleKey,rename:model.rename,trash:model.trashSelected)
+                      openFolder:{ model.openFolder($0) },key:handleKey,rename:model.rename,trash:model.trashSelected,locate:model.locate)
         }
     }
     /// Every empty state names its scope and offers the action that leaves it.
@@ -463,7 +516,7 @@ struct LibraryView: View {
                 description: { Text(scopeDescription) }
                 actions: {
                     if !model.query.search.isEmpty { Button("清除搜索") { model.query.search = "" } }
-                    if model.filtersActive { Button("清除筛选") { model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil } }
+                    if model.filtersActive { Button("清除筛选",action:model.clearFilters) }
                 }
         } else if let folder = model.currentFolder, let message = model.folderErrors[folder.id] {
             ContentUnavailableView { Label(folder.name,systemImage:"exclamationmark.triangle") }
@@ -477,8 +530,7 @@ struct LibraryView: View {
     }
     private var markingBar: some View {
         HStack(spacing:12) {
-            // Selection and ⌘A never cross a page, so the count says which page it means.
-            Text(model.selected.isEmpty ? "标记" : model.pageCount > 1 ? "已选 \(model.selected.count) 张（当前页）" : "已选 \(model.selected.count) 张")
+            Text(model.selected.isEmpty ? "标记" : "已选 \(model.selected.count) 张\(model.selectedOnOtherPages > 0 ? "（其他页 \(model.selectedOnOtherPages) 张）" : "")")
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             HStack(spacing:4) {
                 Button { model.mark(rating:0) } label: { Image(systemName:"star.slash") }.help("清除评分 0 或 ⌘0")
@@ -529,6 +581,11 @@ struct LibraryView: View {
                 Button("取消",action:model.cancelScan)
             }
             statusReserved
+            if model.canCancelFileOperation { Button("取消文件操作",action:model.cancelFileOperation) }
+            if model.scanFailureCount > 0 {
+                Button("失败 \(model.scanFailureCount) 项…",action:model.showScanDiagnostics)
+                    .help("查看扫描失败详情")
+            }
             if model.total > 300 {
                 Button { model.showPage(-1) } label: { Image(systemName:"chevron.left") }
                     .disabled(model.page == 0).help("上一页 ⌥⌘←").accessibilityLabel("上一页")
@@ -536,7 +593,11 @@ struct LibraryView: View {
                 Button { model.showPage(1) } label: { Image(systemName:"chevron.right") }
                     .disabled(model.page + 1 >= model.pageCount).help("下一页 ⌥⌘→").accessibilityLabel("下一页")
             }
-            if model.viewMode == .grid {
+            if model.usesFilmstripSizing {
+                Image(systemName:"squares.below.rectangle")
+                Slider(value:$model.filmstripThumbnailSize,in:130...240).controlSize(.mini).frame(width:96)
+                    .help("胶片带大小 ⌘+ / ⌘-").accessibilityLabel("胶片带大小")
+            } else {
                 Image(systemName:"square.grid.3x3")
                 Slider(value:$model.thumbnailSize,in:130...240).controlSize(.mini).frame(width:96)
                     .help("缩略图大小 ⌘+ / ⌘-").accessibilityLabel("缩略图大小")
@@ -549,8 +610,10 @@ struct LibraryView: View {
     /// here, between the counts and the view controls, so adding a field later
     /// moves neither of them. It holds its space while empty.
     private var statusReserved: some View {
-        Text(model.operating ? "正在处理文件…" : "")
-            .frame(maxWidth:.infinity,alignment:.leading)
+        Group {
+            if model.scanning { Spacer(minLength:0) }
+            else { ScanStatusText(status:model.scanStatus).frame(maxWidth:.infinity,alignment:.leading) }
+        }
     }
     private func reload() { Task { await model.refresh(resetPage:true) } }
     private func handleKey(_ event: NSEvent) -> Bool {

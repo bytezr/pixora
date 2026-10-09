@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotoLibrary
+import PhotoWorkflow
 
 /// Every action the window offers needs a menu or keyboard entry point, so the
 /// toolbar-only and mouse-only controls are mirrored here.
@@ -13,10 +14,23 @@ struct PhotoCommands: Commands {
                 .keyboardShortcut("/",modifiers:.command)
         }
         CommandGroup(after:.textEditing) {
-            Button("查找文件名…") { model.navigator = .search; model.searchFocusRequest += 1 }
+            Button("查找照片…") { model.navigator = .search; model.searchFocusRequest += 1 }
                 .keyboardShortcut("f",modifiers:.command)
         }
+        CommandGroup(after:.pasteboard) {
+            Button("全选当前范围的照片",action:model.selectAllInScope)
+                .keyboardShortcut("a",modifiers:[.command,.shift]).disabled(!model.canMaintainLibrary || model.total == 0)
+            Button("取消照片选择") { model.selection = [] }.disabled(model.selection.isEmpty || model.operating)
+        }
+        CommandGroup(after:.importExport) {
+            Divider()
+            Button("备份资料库…",action:model.backupLibrary).disabled(!model.canMaintainLibrary)
+            Button("恢复资料库备份…",action:model.restoreLibrary).disabled(!model.canMaintainLibrary)
+        }
         CommandGroup(after:.sidebar) {
+            Picker("显示与导出版本",selection:$model.versionChoice) {
+                ForEach(AssetVersionChoice.allCases) { choice in Text(choice.title).tag(choice) }
+            }.disabled(model.editing || model.exporting)
             Picker("视图",selection:$model.viewMode) {
                 ForEach(ViewMode.allCases) { mode in Text(mode.title).tag(mode) }
             }
@@ -29,9 +43,9 @@ struct PhotoCommands: Commands {
             }
             Divider()
             Button("放大缩略图") { model.zoomThumbnails(10) }
-                .keyboardShortcut("+",modifiers:.command).disabled(model.thumbnailSize >= 240)
+                .keyboardShortcut("+",modifiers:.command).disabled(model.activeThumbnailSize >= 240)
             Button("缩小缩略图") { model.zoomThumbnails(-10) }
-                .keyboardShortcut("-",modifiers:.command).disabled(model.thumbnailSize <= 130)
+                .keyboardShortcut("-",modifiers:.command).disabled(model.activeThumbnailSize <= 130)
         }
         CommandMenu("浏览") {
             Button("查看所选照片") { model.inspect() }
@@ -47,6 +61,11 @@ struct PhotoCommands: Commands {
             Button("重新扫描") { model.scan() }
                 .keyboardShortcut("r",modifiers:.command)
                 .disabled(model.scanning || model.operating || model.roots.isEmpty || model.exporting || model.editing)
+            Button("定位丢失文件…") { if let asset = model.selected.first { model.locate(asset) } }
+                .disabled(!model.canMaintainLibrary || model.selected.count != 1 || model.selected.first?.missing != true)
+            Button("完整重读照片信息") { model.scan(rereadMetadata:true) }
+                .disabled(!model.canMaintainLibrary || model.roots.isEmpty)
+            Button("扫描失败详情…",action:model.showScanDiagnostics).disabled(model.scanFailureCount == 0)
             Divider()
             Button("上一页") { model.showPage(-1) }
                 .keyboardShortcut(.leftArrow,modifiers:[.command,.option]).disabled(model.page == 0)
@@ -95,9 +114,7 @@ struct PhotoCommands: Commands {
                 .disabled(model.scanning || model.operating)
             Button("显示全部分类") { model.query.tag = nil }.disabled(model.query.tag == nil)
             Divider()
-            Button("清除筛选") {
-                model.query.minimumRating = 0; model.query.flag = nil; model.query.label = nil; model.query.tag = nil
-            }.keyboardShortcut("a",modifiers:[.command,.option])
+            Button("清除筛选",action:model.clearFilters).keyboardShortcut("a",modifiers:[.command,.option])
         }
     }
 }

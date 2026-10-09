@@ -19,6 +19,8 @@ targets:
     dependencies:
       - package: PhotoLibrary
         product: PhotoLibrary
+      - package: PhotoLibrary
+        product: PhotoWorkflow
       - package: xpix
         product: XpixCore
     settings:

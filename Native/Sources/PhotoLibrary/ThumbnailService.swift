@@ -1,7 +1,6 @@
 import Foundation
 import ImageIO
 import AppKit
-import CryptoKit
 import CoreImage
 import UniformTypeIdentifiers
 
@@ -28,6 +27,10 @@ public actor ThumbnailService: PhotoPreviewProvider {
     private var decoding = 0
     private var waiters: [(id: UUID, urgent: Bool, continuation: CheckedContinuation<Void, Error>)] = []
     private var writes = 0
+    private var generation: UInt64 = 0
+    /// Diagnostics for render scheduling; a running request may be invalidated
+    /// while decoding, whereas queued requests can be discarded before decoding.
+    public var workload: (running: Int, queued: Int) { (decoding,waiters.count) }
     public init(directory: URL, decodeLimit: Int = max(2,ProcessInfo.processInfo.activeProcessorCount - 2)) throws {
         self.directory = directory
         self.decodeLimit = max(1,decodeLimit)
@@ -42,24 +45,32 @@ public actor ThumbnailService: PhotoPreviewProvider {
     }
     public func image(for asset: Asset, pixels: Int, urgent: Bool) async throws -> CGImage {
         try Task.checkCancellation()
-        let pixels = Self.clamp(pixels)
+        let pixels = PreviewCacheKey.pixels(pixels)
         let key = Self.key(asset,pixels:pixels)
         if let hit = cache.object(forKey:key as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil) { return hit }
+        let requestedGeneration = generation
         try await acquire(urgent:urgent)
         defer { release() }
         try Task.checkCancellation()
+        guard generation == requestedGeneration else { throw CancellationError() }
         let disk = directory.appendingPathComponent(key).appendingPathExtension("jpg")
-        let (image,wrote) = try await Self.render(asset,pixels:pixels,disk:disk,directory:directory)
+        let (image,temporary) = try await Self.render(asset,pixels:pixels,disk:disk,directory:directory)
+        defer { if let temporary { try? FileManager.default.removeItem(at:temporary) } }
+        try Task.checkCancellation()
+        guard generation == requestedGeneration else { throw CancellationError() }
+        // Publishing is actor-isolated. Clear/evict cannot race a stale worker's
+        // rename; workers only stage temporary files, never write the final key.
+        if let temporary { try? FileManager.default.moveItem(at:temporary,to:disk) }
         store(image,key:key)
-        if wrote { writes += 1; if writes % 100 == 0 { try? Self.trim(directory:directory,budget:diskBudget) } }
+        if temporary != nil { writes += 1; if writes % 100 == 0 { try? Self.trim(directory:directory,budget:diskBudget) } }
         return image
     }
-    /// Nonisolated, so decodes in different slots overlap. Returns whether it wrote a new cache file.
-    private nonisolated static func render(_ asset: Asset,pixels: Int,disk: URL,directory: URL) async throws -> (CGImage,Bool) {
+    /// Nonisolated, so decodes overlap. Only the actor may publish the staged JPEG.
+    private nonisolated static func render(_ asset: Asset,pixels: Int,disk: URL,directory: URL) async throws -> (CGImage,URL?) {
         // Decode the cached JPEG now rather than lazily at first draw on the main thread.
         if let source = CGImageSourceCreateWithURL(disk as CFURL,nil),
            let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary) {
-            return (image,false)
+            return (image,nil)
         }
         guard !asset.missing, let source = CGImageSourceCreateWithURL(asset.url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary) else { throw LibraryError.image("原文件不可访问") }
         var options: [CFString:Any] = [kCGImageSourceThumbnailMaxPixelSize:pixels,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true,kCGImageSourceCreateThumbnailFromImageIfAbsent:false]
@@ -82,10 +93,10 @@ public actor ThumbnailService: PhotoPreviewProvider {
         let temporary = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("tmp")
         if let destination = CGImageDestinationCreateWithURL(temporary as CFURL,UTType.jpeg.identifier as CFString,1,nil) {
             CGImageDestinationAddImage(destination,image,[kCGImageDestinationLossyCompressionQuality:0.9] as CFDictionary)
-            if CGImageDestinationFinalize(destination) { try? FileManager.default.moveItem(at:temporary,to:disk) }
-            try? FileManager.default.removeItem(at:temporary)
+            if CGImageDestinationFinalize(destination) { return (image,temporary) }
         }
-        return (image,true)
+        try? FileManager.default.removeItem(at:temporary)
+        return (image,nil)
     }
     private static let rawContext = CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.extendedLinearSRGB)!,.cacheIntermediates:false])
     /// Apple's default rendering rather than the CLI's neutral one: a browsing
@@ -140,7 +151,7 @@ public actor ThumbnailService: PhotoPreviewProvider {
     }
     /// The memory cache only, synchronously; nil means ask `image(for:)`.
     public nonisolated func cachedImage(for asset: Asset, pixels: Int) -> CGImage? {
-        memory.storage.object(forKey:Self.key(asset,pixels:Self.clamp(pixels)) as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+        memory.storage.object(forKey:Self.key(asset,pixels:PreviewCacheKey.pixels(pixels)) as NSString)?.cgImage(forProposedRect:nil,context:nil,hints:nil)
     }
     /// Every size the app asks for, so a deleted photo's images can be found again.
     public static let requestedSizes = [512,embeddedPreviewLimit,4096]
@@ -148,17 +159,23 @@ public actor ThumbnailService: PhotoPreviewProvider {
     /// library: its cache files would otherwise sit there until the size budget
     /// happened to trim them.
     public func evict(_ asset: Asset,sizes: [Int] = ThumbnailService.requestedSizes) {
+        generation &+= 1
         for pixels in sizes {
-            let key = Self.key(asset,pixels:Self.clamp(pixels))
+            let key = Self.key(asset,pixels:PreviewCacheKey.pixels(pixels))
             cache.removeObject(forKey:key as NSString)
             try? FileManager.default.removeItem(at:directory.appendingPathComponent(key).appendingPathExtension("jpg"))
         }
     }
-    private static func clamp(_ pixels: Int) -> Int { max(64,min(pixels,8192)) }
+    /// In-flight requests from before this clear cannot repopulate either cache.
+    public func clear() throws {
+        generation &+= 1
+        cache.removeAllObjects()
+        for url in try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil) {
+            try FileManager.default.removeItem(at:url)
+        }
+    }
     private static func key(_ asset: Asset,pixels: Int) -> String {
-        // v3: large RAW previews are decoded from the sensor data, not the embedded JPEG.
-        let stamp = "v3:\(asset.id):\(asset.modified):\(asset.size):\(pixels)"
-        return SHA256.hash(data:Data(stamp.utf8)).map { String(format:"%02x",$0) }.joined()
+        PreviewCacheKey(asset:asset,pixels:pixels,renderer:.original,outputSpace:.source).digest
     }
     private func acquire(urgent: Bool) async throws {
         if decoding < decodeLimit { decoding += 1; return }

@@ -1,8 +1,8 @@
 import Foundation
 import TOMLKit
 
-public struct Configuration: Decodable {
-  public struct Watermark: Decodable {
+public struct Configuration: Decodable, Sendable {
+  public struct Watermark: Decodable, Sendable {
     public var fontSize: Double = 0.01
     public var position = "bottom-center"
     public var opacity = 0.7
@@ -55,16 +55,20 @@ public struct Configuration: Decodable {
       plateRadius = try c.decodeIfPresent(Double.self, forKey: .plateRadius) ?? plateRadius
     }
   }
-  public struct Output: Decodable {
+  public struct Output: Decodable, Sendable {
     public var quality = 95
     public var format = "auto"
+    public var bitDepth = 8
+    public var colorSpace = "srgb"
     public init() {}
-    enum CodingKeys: CodingKey { case quality, format }
+    enum CodingKeys: String, CodingKey { case quality, format; case bitDepth = "bit_depth"; case colorSpace = "color_space" }
     public init(from decoder: Decoder) throws {
       self.init()
       let c = try decoder.container(keyedBy: CodingKeys.self)
       quality = try c.decodeIfPresent(Int.self, forKey: .quality) ?? quality
       format = try c.decodeIfPresent(String.self, forKey: .format) ?? format
+      bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth) ?? bitDepth
+      colorSpace = try c.decodeIfPresent(String.self, forKey: .colorSpace) ?? colorSpace
     }
   }
   public var watermark = Watermark()
@@ -93,7 +97,10 @@ public struct Configuration: Decodable {
   }
   public func validate() throws {
     guard (1...100).contains(output.quality),
-      ["auto", "jpeg", "jpg", "png", "webp"].contains(output.format),
+      ["auto", "jpeg", "jpg", "png", "webp", "tif", "tiff"].contains(output.format),
+      [8, 16].contains(output.bitDepth),
+      ["srgb", "display-p3", "adobe-rgb"].contains(output.colorSpace),
+      output.bitDepth == 8 || ["auto", "png", "tif", "tiff"].contains(output.format),
       watermark.fontSize.isFinite, watermark.fontSize > 0, watermark.fontSize <= 1,
       watermark.opacity.isFinite, (0...1).contains(watermark.opacity), watermark.margin >= 0,
       Self.positions.contains(watermark.position),
@@ -135,6 +142,8 @@ public struct Configuration: Decodable {
       [output]
       quality = \(output.quality)
       format = \(quoted(output.format))
+      bit_depth = \(output.bitDepth)
+      color_space = \(quoted(output.colorSpace))
 
       """
   }

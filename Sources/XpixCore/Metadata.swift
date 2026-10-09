@@ -56,7 +56,7 @@ public struct Metadata {
       "Software": string(tiff["Software"]), "FileName": url.lastPathComponent,
     ]
   }
-  public func exportProperties(width: Int, height: Int) -> [String: Any] {
+  public func exportProperties(width: Int, height: Int, sRGB: Bool = true) -> [String: Any] {
     // Whitelist portable dictionaries; don't copy stale thumbnails, maker-note offsets or source profiles.
     var result: [String: Any] = [:]
     for key in [
@@ -68,7 +68,7 @@ public struct Metadata {
     var exif = result[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
     exif["PixelXDimension"] = width
     exif["PixelYDimension"] = height
-    exif["ColorSpace"] = 1
+    exif["ColorSpace"] = sRGB ? 1 : 65535
     exif.removeValue(forKey: "MakerNote")
     exif.removeValue(forKey: "CFAPattern")
     var tiff = result[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]

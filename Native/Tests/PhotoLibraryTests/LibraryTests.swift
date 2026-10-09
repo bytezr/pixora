@@ -533,7 +533,7 @@ final class LibraryTests: XCTestCase {
         let asset = try await repo.query(PhotoQuery()).assets[0]
         try await repo.mark(ids:[asset.id],rating:4,flag:1,label:2)
         var db: OpaquePointer?; XCTAssertEqual(sqlite3_open(database.path,&db),SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db,"DROP INDEX asset_directory; ALTER TABLE assets DROP COLUMN parent_path; PRAGMA user_version=1;",nil,nil,nil),SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db,"DROP INDEX asset_directory; ALTER TABLE assets DROP COLUMN parent_path; ALTER TABLE assets DROP COLUMN trashed; PRAGMA user_version=1;",nil,nil,nil),SQLITE_OK)
         sqlite3_close(db)
         let upgraded = try PhotoRepository(url:database)
         var query = PhotoQuery(); query.rootID = root.id; query.directory = asset.url.deletingLastPathComponent().path
@@ -542,6 +542,104 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(result.assets[0].rating,4); XCTAssertEqual(result.assets[0].flag,1); XCTAssertEqual(result.assets[0].label,2)
         let reopened = try PhotoRepository(url:database)
         let again = try await reopened.query(query); XCTAssertEqual(again.assets[0].id,asset.id)
+    }
+    func testBehaviorIncrementalScanReusesUnchangedMetadataAndAllowsForcedRead() async throws {
+        let base = try sandbox(), photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        try fixture(photos.appendingPathComponent("sample.jpg"))
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")), root = try await repo.addRoot(photos)
+        let indexer = PhotoIndexer(repository:repo)
+        try await indexer.scan(root) { _ in }
+        let first = await indexer.lastReport; XCTAssertEqual(first.reused,0)
+        try await indexer.scan(root) { _ in }
+        let unchanged = await indexer.lastReport; XCTAssertEqual(unchanged.reused,1)
+        try await indexer.scan(root,rereadMetadata:true) { _ in }
+        let forced = await indexer.lastReport; XCTAssertEqual(forced.reused,0); XCTAssertEqual(forced.failed,0)
+        try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:100)],ofItemAtPath:photos.appendingPathComponent("sample.jpg").path)
+        try await indexer.scan(root) { _ in }
+        let changed = await indexer.lastReport; XCTAssertEqual(changed.reused,0)
+    }
+    func testBehaviorScanReportsFailedPathsAndRetryDoesNotMarkUnrelatedPhotosMissing() async throws {
+        let base = try sandbox(), photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let good = photos.appendingPathComponent("good.jpg"), broken = photos.appendingPathComponent("broken.jpg")
+        try fixture(good)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")), root = try await repo.addRoot(photos)
+        let indexer = PhotoIndexer(repository:repo); try await indexer.scan(root) { _ in }
+        let old = try await repo.query(PhotoQuery()).assets[0]
+        try await repo.mark(ids:[old.id],rating:5)
+        try Data("damaged image".utf8).write(to:broken)
+        try FileManager.default.moveItem(at:good,to:base.appendingPathComponent("outside.jpg"))
+        try await indexer.scan(root) { _ in }
+        let report = await indexer.lastReport; XCTAssertEqual(report.failed,1)
+        XCTAssertEqual(report.issues.first.map { URL(fileURLWithPath:$0.path).resolvingSymlinksInPath() },broken.resolvingSymlinksInPath())
+        XCTAssertFalse(report.issues.first?.reason.isEmpty ?? true)
+        let protected = try await repo.asset(id:old.id); XCTAssertFalse(protected.missing)
+        try fixture(broken)
+        try await indexer.retry(report.issues,roots:[root]) { _ in }
+        let retried = await indexer.lastReport; XCTAssertEqual(retried.failed,0); XCTAssertEqual(retried.resolvedIssueIDs.count,1)
+        let afterRetry = try await repo.asset(id:old.id); XCTAssertFalse(afterRetry.missing); XCTAssertEqual(afterRetry.rating,5)
+        try await indexer.scan(root) { _ in }
+        let afterFullScan = try await repo.asset(id:old.id); XCTAssertTrue(afterFullScan.missing)
+    }
+    func testBehaviorCrossPageSelectionResolvesAllLiveMarksAndPrunesDeletedAndFilteredAssets() async throws {
+        let base = try sandbox(), photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let file = photos.appendingPathComponent("template.jpg"); try fixture(file)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")), root = try await repo.addRoot(photos)
+        let template = try PhotoIndexer.read(file,root:root)
+        var records: [Asset] = []
+        for index in 0..<650 {
+            var asset = template; asset.id = UUID().uuidString; asset.identity = "generated-\(index)"
+            asset.path = photos.appendingPathComponent("photo-\(index).jpg").path; records.append(asset)
+        }
+        try await repo.ingest(records,token:"synthetic")
+        let ids = Set(records.map(\.id))
+        try await repo.mark(ids:ids,rating:4,flag:1,label:2)
+        let all = try await repo.matchingAssetIDs(PhotoQuery()); XCTAssertEqual(all,ids)
+        try await repo.archiveTrashedAsset(id:records[501].id)
+        let selected = try await repo.selectionAssets(ids:ids)
+        XCTAssertEqual(selected.count,649); XCTAssertTrue(selected.allSatisfy { $0.rating == 4 && $0.flag == 1 && $0.label == 2 })
+        var query = PhotoQuery(); query.minimumRating = 5
+        let filtered = try await repo.selectionAssets(ids:ids,matching:query); XCTAssertTrue(filtered.isEmpty)
+    }
+    func testBehaviorModifiedClicksKeepOtherPagesAndPlainClicksReplaceFullSelection() {
+        XCTAssertEqual(GridSelection.mergingPages(["page1","page2-a"],visibleIDs:["page2-a","page2-b"],visibleSelection:["page2-b"],extend:true),["page1","page2-b"])
+        XCTAssertEqual(GridSelection.mergingPages(["page1","page2-a"],visibleIDs:["page2-a","page2-b"],visibleSelection:["page2-b"],extend:false),["page2-b"])
+        XCTAssertEqual(GridSelection.mergingPages(["page1"],visibleIDs:["page2"],visibleSelection:["invalid"],extend:true),["page1"])
+    }
+    func testBehaviorCameraLensFormatAndInclusiveCaptureDatesCombineAcrossQuerySelectionAndCounts() async throws {
+        let base = try sandbox(), photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let file = photos.appendingPathComponent("template.jpg"); try fixture(file)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite")), root = try await repo.addRoot(photos)
+        let template = try PhotoIndexer.read(file,root:root)
+        var records: [Asset] = []
+        for (index,name) in ["end.ARW","jpeg.jpg","nikon.NEF","april.arw","undated.arw","other-lens.arw"].enumerated() {
+            var asset = template; asset.id = UUID().uuidString; asset.identity = "metadata-\(index)"
+            asset.path = photos.appendingPathComponent(name).path
+            asset.metadata.camera = index == 2 ? "Nikon Z8" : "Sony ILCE-7M4"
+            asset.metadata.lens = index == 5 ? "Other lens" : "FE 35mm F1.8"
+            asset.metadata.captureTime = index == 3 ? "2024:04:01 00:00:00" : index == 4 ? "" : "2024:03:31 23:59:59"
+            records.append(asset)
+        }
+        try await repo.ingest(records,token:"metadata")
+        try await repo.setTags([records[0].id:["landscape"],records[1].id:["landscape"]])
+        var query = PhotoQuery(); query.camera = "SONY"; query.lens = "fe 35"; query.format = .raw
+        query.captureDateFrom = "2024-03-01"; query.captureDateThrough = "2024-03-31"
+        let page = try await repo.query(query); XCTAssertEqual(page.assets.map(\.id),[records[0].id])
+        let ids = try await repo.matchingAssetIDs(query); XCTAssertEqual(ids,[records[0].id])
+        let selected = try await repo.selectionAssets(ids:Set(records.map(\.id)),matching:query)
+        XCTAssertEqual(selected.map(\.id),[records[0].id])
+        let counts = try await repo.tagCounts(query); XCTAssertEqual(counts,[TagCount(name:"landscape",count:1)])
+    }
+    func testBehaviorCaptureDatesRejectInvalidCalendarDatesAndReversedRanges() {
+        var query = PhotoQuery(); query.captureDateFrom = "2024-02-29"; query.captureDateThrough = "2024-03-01"
+        XCTAssertTrue(query.validDateRange)
+        query.captureDateFrom = "2023-02-29"; XCTAssertFalse(query.validDateRange)
+        query.captureDateFrom = "2024-03-02"; XCTAssertFalse(query.validDateRange)
+        query.captureDateFrom = "2024-2-01"; XCTAssertFalse(query.validDateRange)
+        query.captureDateFrom = nil; XCTAssertTrue(query.validDateRange)
     }
     func testProvidedRAWEmbeddedPreviews() async throws {
         guard let directory = ProcessInfo.processInfo.environment["XPIX_RAW_DIR"] else { throw XCTSkip("Set XPIX_RAW_DIR to validate private Sony/Panasonic fixtures") }

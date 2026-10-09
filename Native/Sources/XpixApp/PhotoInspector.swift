@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import PhotoLibrary
+import PhotoWorkflow
 
 /// Looking at one photo and comparing several are the same job, so they are the
 /// same feature: the inspector shows whatever is selected, full screen, and the
@@ -93,7 +94,7 @@ enum InspectorMetrics {
 /// the two costs no new decode.
 private struct InspectorTile: View {
     let asset: Asset
-    let service: ThumbnailService
+    let service: AssetPreviewService
     let zoom: ZoomSync
     let selected: Bool
     var focus: () -> Void
@@ -120,7 +121,7 @@ private struct InspectorTile: View {
             }
             caption
         }
-        .task(id:asset.id) {
+        .task(id:asset.previewKey) {
             image = nil; failure = nil
             var shown = false
             do {

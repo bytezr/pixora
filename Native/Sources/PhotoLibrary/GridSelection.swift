@@ -6,6 +6,11 @@ import Foundation
 /// every modified click as a toggle — so that part is ours, and being ours it is
 /// worth stating somewhere it can be tested.
 public enum GridSelection {
+    /// Modified clicks retain other pages; a plain click replaces the full selection.
+    public static func mergingPages(_ current: Set<String>, visibleIDs: Set<String>, visibleSelection: Set<String>, extend: Bool) -> Set<String> {
+        let visible = visibleSelection.intersection(visibleIDs)
+        return extend ? current.subtracting(visibleIDs).union(visible) : visible
+    }
     /// A ⇧-click selects the whole run between the anchor and the clicked item,
     /// and keeps whatever was already picked out one by one. Finder's rule: after
     /// clicking 1 and ⌘-clicking 3, ⇧-clicking 5 leaves 1, 3, 4 and 5 selected —

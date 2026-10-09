@@ -10,12 +10,15 @@ struct ShortcutsView: View {
         ("浏览",[
             Shortcut(keys:"空格 / ↩",action:"查看所选照片"),
             Shortcut(keys:"双击照片",action:"编辑这张照片（网格、胶片条与画廊大图）"),
-            Shortcut(keys:"⌘F",action:"查找文件名"),
+            Shortcut(keys:"⌘F",action:"查找照片与拍摄条件"),
             Shortcut(keys:"⌘↑",action:"返回上一级"),
             Shortcut(keys:"⌥⌘← / ⌥⌘→",action:"上一页 / 下一页"),
             Shortcut(keys:"⌘+ / ⌘-",action:"放大 / 缩小缩略图"),
             Shortcut(keys:"⌥⌘I",action:"展开 / 折叠拍摄信息"),
             Shortcut(keys:"⌘R",action:"重新扫描"),
+            Shortcut(keys:"⌘A",action:"全选当前页（网格获得焦点时）"),
+            Shortcut(keys:"⇧⌘A",action:"全选当前搜索与筛选范围的照片"),
+            Shortcut(keys:"⌘ / ⇧ 点按",action:"追加选择，保留其他页的选择"),
         ]),
         ("标记与筛选",[
             Shortcut(keys:"0–5 或 ⌘0–⌘5",action:"评分（0 为清除）"),
