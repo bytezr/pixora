@@ -6,6 +6,13 @@ import Foundation
 /// every modified click as a toggle — so that part is ours, and being ours it is
 /// worth stating somewhere it can be tested.
 public enum GridSelection {
+    /// Resolve the keyboard target by identity after a reload, sort or page change.
+    /// Off-page selections still participate in batch operations.
+    public static func currentIndex(in ids: [String], selection: Set<String>, preferred: String?) -> Int? {
+        if let preferred, selection.contains(preferred), let index = ids.firstIndex(of:preferred) { return index }
+        return ids.firstIndex { selection.contains($0) }
+    }
+
     /// Modified clicks retain other pages; a plain click replaces the full selection.
     public static func mergingPages(_ current: Set<String>, visibleIDs: Set<String>, visibleSelection: Set<String>, extend: Bool) -> Set<String> {
         let visible = visibleSelection.intersection(visibleIDs)

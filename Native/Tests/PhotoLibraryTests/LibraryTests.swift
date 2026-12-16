@@ -419,6 +419,15 @@ final class LibraryTests: XCTestCase {
             }
         }
     }
+    func testBehaviorKeyboardTargetFollowsIdentityAndFallsBackWithinVisibleSelection() {
+        let selected: Set<String> = ["otherPage","a","b"]
+        XCTAssertEqual(GridSelection.currentIndex(in:["folder","a","b"],selection:selected,preferred:"b"),2)
+        XCTAssertEqual(GridSelection.currentIndex(in:["b","a"],selection:selected,preferred:"b"),0)
+        XCTAssertEqual(GridSelection.currentIndex(in:["folder","b","a"],selection:selected,preferred:"otherPage"),1)
+        XCTAssertEqual(GridSelection.currentIndex(in:["folder","a"],selection:selected,preferred:"folder"),1)
+        XCTAssertNil(GridSelection.currentIndex(in:["folder","c"],selection:selected,preferred:"a"))
+        XCTAssertNil(GridSelection.currentIndex(in:[],selection:selected,preferred:nil))
+    }
     func testShiftClickSelectsRunsAndKeepsWhatWasPickedOut() throws {
         // A run forwards, and the same run backwards.
         XCTAssertEqual(GridSelection.extending([3],from:3,to:5),[3,4,5])
@@ -493,6 +502,58 @@ final class LibraryTests: XCTestCase {
         let stale = try await repo.query(query)
         XCTAssertEqual(stale.total,0)
     }
+    func testBehaviorManualKeywordsAndAutomaticCategoriesShareCountsButRemoveIndependently() async throws {
+        let base = try sandbox(), repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(base)
+        for name in ["one","two"] { try fixture(base.appendingPathComponent(name + ".jpg")) }
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        let assets = try await repo.query(PhotoQuery()).assets
+        let first = assets[0].id, second = assets[1].id
+        let ids: Set<String> = [first,second]
+        try await repo.setTags([first:["城市","夜景"]])
+        try await repo.setManualKeyword(" 城市 ",ids:ids,present:true)
+        try await repo.setManualKeyword("城市",ids:ids,present:true)
+        try await repo.setManualKeyword("周末's 相册",ids:[second],present:true)
+        let manual = try await repo.manualKeywordCounts(ids:ids)
+        XCTAssertEqual(manual,[TagCount(name:"周末's 相册",count:1),TagCount(name:"城市",count:2)])
+        let combined = try await repo.tagCounts(PhotoQuery())
+        XCTAssertEqual(combined.first { $0.name == "城市" }?.count,2)
+        // Both directions of overlap: manual after automatic, then automatic after manual.
+        try await repo.setTags([first:["风光"],second:["城市"]])
+        try await repo.setManualKeyword("城市",ids:[second],present:false)
+        var query = PhotoQuery(); query.tag = "城市"
+        let both = try await repo.matchingAssetIDs(query)
+        XCTAssertEqual(both,ids)
+        let remaining = try await repo.manualKeywordCounts(ids:[first])
+        XCTAssertEqual(remaining,[TagCount(name:"城市",count:1)])
+        try await repo.setTags([second:[]])
+        let single = try await repo.matchingAssetIDs(query); XCTAssertEqual(single,[first])
+        query.tag = "夜景"
+        let old = try await repo.query(query); XCTAssertEqual(old.total,0)
+        for value in ["   ","bad\u{0}name","a\nb"] {
+            do { try await repo.setManualKeyword(value,ids:ids,present:true); XCTFail("Invalid keyword") } catch {}
+        }
+    }
+    func testBehaviorKeywordBatchesRollbackOnStaleSelectionAndPreserveOtherAssignments() async throws {
+        let base = try sandbox(), repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(base)
+        let assets = (0..<550).map { index in
+            Asset(id:"a\(index)",rootID:root.id,identity:"i\(index)",path:"/photos/\(index).jpg",relativePath:"\(index).jpg",
+                  size:1,modified:1,created:1,metadata:PhotoMetadata())
+        }
+        try await repo.ingest(assets,token:"sample")
+        let ids = Set(assets.map(\.id))
+        try await repo.setManualKeyword("selected",ids:ids,present:true)
+        let counts = try await repo.manualKeywordCounts(ids:ids)
+        XCTAssertEqual(counts,[TagCount(name:"selected",count:550)])
+        try await repo.archiveTrashedAsset(id:assets[10].id)
+        do { try await repo.setManualKeyword("selected",ids:ids,present:false); XCTFail("Stale selection") } catch {}
+        let existing = try await repo.manualKeywordCounts(ids:ids)
+        XCTAssertEqual(existing,[TagCount(name:"selected",count:549)])
+        try await repo.setManualKeyword("selected",ids:[assets[0].id],present:false)
+        let after = try await repo.manualKeywordCounts(ids:ids)
+        XCTAssertEqual(after,[TagCount(name:"selected",count:548)])
+    }
     func testMarkExportWritesSidecarsOnlyForMarkedPhotos() async throws {
         let base = try sandbox(); let photos = base.appendingPathComponent("photos")
         try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
@@ -533,7 +594,7 @@ final class LibraryTests: XCTestCase {
         let asset = try await repo.query(PhotoQuery()).assets[0]
         try await repo.mark(ids:[asset.id],rating:4,flag:1,label:2)
         var db: OpaquePointer?; XCTAssertEqual(sqlite3_open(database.path,&db),SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db,"DROP INDEX asset_directory; ALTER TABLE assets DROP COLUMN parent_path; ALTER TABLE assets DROP COLUMN trashed; PRAGMA user_version=1;",nil,nil,nil),SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db,"DROP INDEX asset_directory; ALTER TABLE assets DROP COLUMN parent_path; ALTER TABLE assets DROP COLUMN trashed; ALTER TABLE assets DROP COLUMN exposure; ALTER TABLE asset_tags DROP COLUMN source; PRAGMA user_version=1;",nil,nil,nil),SQLITE_OK)
         sqlite3_close(db)
         let upgraded = try PhotoRepository(url:database)
         var query = PhotoQuery(); query.rootID = root.id; query.directory = asset.url.deletingLastPathComponent().path
@@ -696,6 +757,95 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(ThumbnailService.trimBlackEdges(dark).width,1000)
         let partial = frame { $0.fill(CGRect(x:0,y:0,width:20,height:300)) }
         XCTAssertEqual(ThumbnailService.trimBlackEdges(partial).width,1000)
+    }
+    func testBehaviorExposureFiltersUseOriginalPreviewsAndKeepFailuresUnanalyzed() async throws {
+        let base = try sandbox(), photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos)
+        let cache = try ThumbnailService(directory:base.appendingPathComponent("cache"))
+        for (name,level) in [("white",1.0),("grey",0.5),("black",0.0),("unreadable",0.5),("outside",0.5)] {
+            let url = photos.appendingPathComponent(name + ".png")
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL,UTType.png.identifier as CFString,1,nil))
+            CGImageDestinationAddImage(destination,try solid(Array(repeating:CGFloat(level),count:3)),nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+        }
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        let all = try await repo.query(PhotoQuery()).assets
+        let rated = Set(all.filter { $0.name != "outside.png" }.map(\.id))
+        try await repo.mark(ids:rated,rating:5)
+        try await repo.setTags(Dictionary(uniqueKeysWithValues:rated.map { ($0,["风光"]) }))
+        try FileManager.default.removeItem(at:photos.appendingPathComponent("unreadable.png"))
+        var query = PhotoQuery(); query.minimumRating = 5; query.exposure = .overexposed
+        let report = try await ExposureAnalysis.run(matching:query,repository:repo,originals:cache)
+        XCTAssertEqual(report.total,4); XCTAssertEqual(report.saved,3); XCTAssertEqual(report.failed,1)
+        for (filter,name) in [(ExposureFilter.overexposed,"white"),(.underexposed,"black"),(.normal,"grey"),(.unanalyzed,"unreadable")] {
+            query.exposure = filter
+            let page = try await repo.query(query)
+            XCTAssertEqual(page.assets.map(\.name),[name + ".png"])
+            let ids = try await repo.matchingAssetIDs(query)
+            let selection = try await repo.selectionAssets(ids:rated,matching:query)
+            XCTAssertEqual(ids,Set(page.assets.map(\.id)))
+            XCTAssertEqual(selection.map(\.id),page.assets.map(\.id))
+            let counts = try await repo.tagCounts(query)
+            XCTAssertEqual(counts,[TagCount(name:"风光",count:1)])
+        }
+        query.minimumRating = 0
+        let unknown = try await repo.query(query)
+        XCTAssertEqual(unknown.total,2)
+        let retry = try await ExposureAnalysis.run(matching:query,repository:repo,originals:cache)
+        XCTAssertEqual(retry.total,2); XCTAssertEqual(retry.saved,1)
+    }
+    func testBehaviorExposureThresholdCanMatchBothEndsAndInvalidatesOnSourceChange() async throws {
+        let base = try sandbox(), repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(base), url = base.appendingPathComponent("first.jpg")
+        try fixture(url)
+        var asset = try PhotoIndexer.read(url,root:root)
+        try await repo.ingest([asset],token:"a")
+        var histogram = try HistogramService.count(try solid([0.5,0.5,0.5]))
+        histogram.luma[0] = 32; histogram.luma[255] = 32; histogram.luma[128] -= 64
+        let reading = ExposureReading(histogram)
+        let saved = try await repo.saveExposure([(asset,reading)])
+        XCTAssertEqual(saved,1)
+        var query = PhotoQuery()
+        for filter in [ExposureFilter.overexposed,.underexposed,.normal,.unanalyzed] {
+            query.exposure = filter
+            let page = try await repo.query(query)
+            XCTAssertEqual(page.total,filter == .normal || filter == .unanalyzed ? 0 : 1)
+        }
+        asset.path = base.appendingPathComponent("second.jpg").path
+        try await repo.relocate(id:asset.id,to:asset)
+        try await repo.ingest([asset],token:"b")
+        let renamed = try await repo.query(query); XCTAssertEqual(renamed.total,0)
+        let previous = asset
+        asset.size += 1
+        try await repo.ingest([asset],token:"c")
+        let late = try await repo.saveExposure([(previous,reading)])
+        XCTAssertEqual(late,0)
+        let changed = try await repo.query(query); XCTAssertEqual(changed.total,1)
+        _ = try await repo.saveExposure([(asset,reading)])
+        asset.identity = "other-volume"
+        try await repo.relocate(id:asset.id,to:asset)
+        let relinked = try await repo.query(query); XCTAssertEqual(relinked.total,1)
+    }
+    func testBehaviorExposureCancellationCommitsCompletedBatchAndResumeDoesNotSkipRows() async throws {
+        let base = try sandbox(), photos = base.appendingPathComponent("photos")
+        try FileManager.default.createDirectory(at:photos,withIntermediateDirectories:true)
+        let repo = try PhotoRepository(url:base.appendingPathComponent("db.sqlite"))
+        let root = try await repo.addRoot(photos)
+        for i in 0..<65 { try fixture(photos.appendingPathComponent("\(i).jpg")) }
+        try await PhotoIndexer(repository:repo).scan(root) { _ in }
+        let cache = try ThumbnailService(directory:base.appendingPathComponent("cache"))
+        let first = try await Task {
+            try await ExposureAnalysis.run(matching:PhotoQuery(),repository:repo,originals:cache) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }.value
+        XCTAssertGreaterThan(first.saved,0); XCTAssertLessThan(first.saved,65)
+        let resumed = try await ExposureAnalysis.run(matching:PhotoQuery(),repository:repo,originals:cache)
+        XCTAssertEqual(first.saved + resumed.saved,65)
+        let empty = try await ExposureAnalysis.run(matching:PhotoQuery(),repository:repo,originals:cache)
+        XCTAssertEqual(empty.total,0)
     }
     func testHistogramCountsChannelsLumaClippingAndPeak() throws {
         let grey = try HistogramService.count(try solid([0.5,0.5,0.5]))

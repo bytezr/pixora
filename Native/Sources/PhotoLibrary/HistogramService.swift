@@ -46,11 +46,8 @@ public struct Histogram: Sendable, Equatable {
     }
 }
 
-/// Histograms are counted from the same cached preview the grid cells draw, so
-/// opening a photo costs no extra decode and no extra disk. That makes the curve
-/// an accurate reading of the preview rather than of every original pixel — good
-/// enough to judge exposure by, and the only option for RAW files whose pixels
-/// this app never decodes.
+/// Cached by preview revision. The graph describes the displayed image, including
+/// edits when the provider supplies them. Exposure analysis uses original previews.
 public actor HistogramService {
     private let provider: any PhotoPreviewProvider
     private let pixels: Int

@@ -61,6 +61,19 @@ public enum PhotoAvailability: String, CaseIterable, Identifiable, Sendable {
         switch self { case .all: "全部"; case .available: "可用照片"; case .missing: "丢失文件" }
     }
 }
+public enum ExposureFilter: String, CaseIterable, Identifiable, Sendable {
+    case all, overexposed, underexposed, normal, unanalyzed
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .all: "全部"
+        case .overexposed: "疑似过曝"
+        case .underexposed: "疑似欠曝"
+        case .normal: "正常"
+        case .unanalyzed: "未分析"
+        }
+    }
+}
 public enum PhotoFormat: String, CaseIterable, Identifiable, Sendable {
     case jpeg, png, heif, tiff, webp, raw
     public var id: String { rawValue }
@@ -78,7 +91,7 @@ public struct PhotoQuery: Sendable, Equatable {
     /// Nil allows library-wide queries; a value is the directory `scope` applies to.
     public var directory: String?
     public var scope: PhotoScope = .folder
-    /// A content category from `PhotoClassifier`, matched against `asset_tags`.
+    /// A manual keyword or automatic category, matched against either source.
     public var tag: String?
     public var search = ""
     public var minimumRating = 0
@@ -86,6 +99,7 @@ public struct PhotoQuery: Sendable, Equatable {
     public var label: Int?
     public var sort: PhotoSort = .filename
     public var availability: PhotoAvailability = .all
+    public var exposure: ExposureFilter = .all
     public var camera = ""
     public var lens = ""
     public var format: PhotoFormat?
@@ -112,8 +126,7 @@ public struct PhotoQuery: Sendable, Equatable {
     public init() {}
 }
 public struct PhotoPage: Codable, Sendable { public var assets: [Asset]; public var total: Int }
-/// How many photos in the current scope carry a category. The name is the id:
-/// categories come from one fixed list, so there is nothing else to key them by.
+/// How many distinct photos in the current scope carry this name.
 public struct TagCount: Identifiable, Sendable, Equatable {
     public var name: String
     public var count: Int

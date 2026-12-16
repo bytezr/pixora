@@ -19,7 +19,7 @@ struct GalleryView: View {
     @State private var loading = false
     /// With nothing selected the gallery still has to show something, so it falls
     /// back to the first photo of the page rather than an empty stage.
-    private var current: Asset? { model.visibleSelected.first ?? model.assets.first }
+    private var current: Asset? { model.currentPhoto ?? model.assets.first }
     var body: some View {
         VStack(spacing:0) {
             stage
@@ -74,6 +74,7 @@ struct GalleryView: View {
     /// stage, double-click to edit, Space or Return for the full preview.
     private var filmstrip: some View {
         PhotoGrid(assets:model.assets,folders:[],selection:$model.selection,
+                  currentID:$model.gridCurrentID,focusRequest:model.gridFocusRequest,
                   thumbnailSize:model.filmstripThumbnailSize,service:model.thumbnails,axis:.horizontal,
                   topInset:0,bottomInset:0,
                   resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",

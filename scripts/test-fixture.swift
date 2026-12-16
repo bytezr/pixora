@@ -6,7 +6,9 @@ let args=Array(CommandLine.arguments.dropFirst())
 if args.first == "--inspect" {
  let u=URL(fileURLWithPath:args[1]);let s=CGImageSourceCreateWithURL(u as CFURL,nil)!
  let p=CGImageSourceCopyPropertiesAtIndex(s,0,nil)! as NSDictionary
- let result:[String:Any] = ["width":p[kCGImagePropertyPixelWidth]!,"height":p[kCGImagePropertyPixelHeight]!,"type":CGImageSourceGetType(s)! as String]
+ var result:[String:Any] = ["width":p[kCGImagePropertyPixelWidth]!,"height":p[kCGImagePropertyPixelHeight]!,"type":CGImageSourceGetType(s)! as String]
+ result["depth"] = p[kCGImagePropertyDepth]
+ result["profile"] = p[kCGImagePropertyProfileName]
  print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.utf8)!)
 } else {
  let dir=URL(fileURLWithPath:args[0]);let context=CIContext()

@@ -70,6 +70,7 @@ struct LibraryView: View {
         .onChange(of:model.query.scope) { reload() }
         .onChange(of:model.query.tag) { reload() }
         .onChange(of:model.query.availability) { reload() }
+        .onChange(of:model.query.exposure) { reload() }
         .onChange(of:model.query.format) { reload() }
         .onChange(of:model.query.captureDateFrom) { reload() }
         .onChange(of:model.query.captureDateThrough) { reload() }
@@ -245,6 +246,11 @@ struct LibraryView: View {
                 control("色标") {
                     Picker("色标",selection:$model.query.label) { Text("全部").tag(Int?.none); ForEach(0...5,id:\.self) { Text(labelNames[$0]).tag(Int?($0)) } }
                 }
+                control("曝光") {
+                    Picker("曝光",selection:$model.query.exposure) {
+                        ForEach(ExposureFilter.allCases) { state in Text(state.title).tag(state) }
+                    }
+                }
                 control("文件") {
                     Picker("文件状态",selection:$model.query.availability) {
                         ForEach(PhotoAvailability.allCases) { state in Text(state.title).tag(state) }
@@ -253,31 +259,41 @@ struct LibraryView: View {
                 Button("清除筛选",action:model.clearFilters)
                     .disabled(!model.filtersActive)
             }
+            Section("曝光分析") {
+                Button("分析当前范围",action:model.analyzeExposure)
+                    .disabled(!model.canAnalyzeExposure)
+                    .help("仅分析符合其他筛选条件、尚未分析的可用原片，包含其他页")
+                Text("原片预览中，最亮或最暗像素占比达到 \(ExposureAnalysis.clippingPercent)% 时，分别提示可能过曝或欠曝。")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
+            }
         }.listStyle(.sidebar)
     }
-    /// Categories come from the system's vision model, so the list starts empty and
-    /// stays that way until the user asks for a pass over the library.
     private var tagList: some View {
         List(selection:Binding(get:{ model.query.tag }) { name in
             guard let name, name != model.query.tag else { return }
             model.query.tag = name
         }) {
-            Section("分类") {
+            Section("手动关键词") {
+                KeywordEditor(model:model)
+            }
+            Section("分类与关键词") {
+                if model.query.tag != nil { Button("显示全部分类") { model.query.tag = nil } }
                 if model.tagCounts.isEmpty {
-                    Text("尚未分类。点按下方按钮，用系统的图像识别为当前范围内的照片归类；识别在本机完成，不上传照片。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("添加关键词或在本机自动分类后，可在这里筛选照片。")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
                 } else {
                     ForEach(model.tagCounts) { tag in
                         HStack {
-                            Label(tag.name,systemImage:"tag")
+                            Label(tag.name,systemImage:"tag").lineLimit(1).truncationMode(.middle).help(tag.name)
                             Spacer(minLength:8)
                             Text("\(tag.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }.tag(tag.name)
                     }
                 }
-                if model.query.tag != nil { Button("显示全部分类") { model.query.tag = nil } }
-                Button(model.scanning ? "正在分类…" : "为当前范围分类") { model.classify() }
-                    .disabled(model.scanning || model.operating)
+            }
+            Section("自动分类") {
+                Button(model.hasSelectedPhotos ? "为所选照片分类" : "为当前范围分类") { model.classify() }
+                    .disabled(!model.canMaintainLibrary)
                 Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
             }
         }.listStyle(.sidebar)
@@ -488,7 +504,9 @@ struct LibraryView: View {
             GalleryView(model:model,open:{ model.inspect($0) },key:handleKey)
         }
         else {
-            PhotoGrid(assets:model.assets,folders:model.visibleFolders,selection:$model.selection,thumbnailSize:model.thumbnailSize,service:model.thumbnails,
+            PhotoGrid(assets:model.assets,folders:model.visibleFolders,selection:$model.selection,
+                      currentID:$model.gridCurrentID,focusRequest:model.gridFocusRequest,
+                      thumbnailSize:model.thumbnailSize,service:model.thumbnails,
                       topInset:ChromeMetrics.top,bottomInset:ChromeMetrics.bottom,
                       resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",
                       open:{ model.inspect($0) },edit:{ model.edit($0) },

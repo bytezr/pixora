@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		3142F645C5E9D3DFC6001688 /* KeywordEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0B8D1F90BE4923C95C4733 /* KeywordEditor.swift */; };
 		4C6AECC3A813837F086CE22E /* XpixApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3583B32ED34EA2AB7ADD042A /* XpixApp.swift */; };
 		5BB370CCE116BA0679FBB708 /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB1A765CB97C395280C35F80 /* GalleryView.swift */; };
 		5D8A73C65B024DC585FE543C /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 0D344D4A97D38B33C867C890 /* AppIcon.icon */; };
@@ -36,6 +37,7 @@
 		0D344D4A97D38B33C867C890 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		115532729915D3F5AB2BC507 /* PhotoInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoInspector.swift; sourceTree = "<group>"; };
 		3583B32ED34EA2AB7ADD042A /* XpixApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XpixApp.swift; sourceTree = "<group>"; };
+		3F0B8D1F90BE4923C95C4733 /* KeywordEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeywordEditor.swift; sourceTree = "<group>"; };
 		5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigatorChrome.swift; sourceTree = "<group>"; };
 		767EFC867495EB9B26CC89F6 /* XpixNative.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XpixNative.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		769C47886BF877F16A2CD235 /* CurveAdjustment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurveAdjustment.swift; sourceTree = "<group>"; };
@@ -109,6 +111,7 @@
 				E323D866F2C4F80E2FC0F47B /* EditHistoryCommands.swift */,
 				CB1A765CB97C395280C35F80 /* GalleryView.swift */,
 				A317490BE44D991AC2A2BA3F /* HistogramPanel.swift */,
+				3F0B8D1F90BE4923C95C4733 /* KeywordEditor.swift */,
 				A22B1810B20A5DE1CB215F3D /* LibraryModel.swift */,
 				A2C382244AFF27E346890603 /* MaskControls.swift */,
 				5667D6F7C54C50A50AF74497 /* NavigatorChrome.swift */,
@@ -157,7 +160,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					ED3B59A26B9664765C87B291 = {
 						ProvisioningStyle = Automatic;
@@ -208,6 +211,7 @@
 				D032633D2DD2AD6F760EA695 /* EditHistoryCommands.swift in Sources */,
 				5BB370CCE116BA0679FBB708 /* GalleryView.swift in Sources */,
 				C2A4AD065132FED165827CD1 /* HistogramPanel.swift in Sources */,
+				3142F645C5E9D3DFC6001688 /* KeywordEditor.swift in Sources */,
 				DC8B446466DDA8E293230D5C /* LibraryModel.swift in Sources */,
 				BC357BD19F5AA62AF46FC135 /* MaskControls.swift in Sources */,
 				CB269B809BEC3ACAACBD8B11 /* NavigatorChrome.swift in Sources */,
@@ -233,7 +237,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -242,7 +246,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.xpix.native;
 				PRODUCT_NAME = Pixora;
 				SDKROOT = macosx;
@@ -256,9 +260,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Xpix.entitlements;
 				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -267,7 +272,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.xpix.native;
 				PRODUCT_NAME = Pixora;
 				SDKROOT = macosx;

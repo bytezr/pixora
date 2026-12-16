@@ -6,7 +6,7 @@ import PhotoWorkflow
 import XpixConfig
 import XpixCore
 
-/// The sidebar shows one of three mutually exclusive modes; a single enum keeps
+/// The sidebar shows one of four mutually exclusive modes; a single enum keeps
 /// them from drifting into contradictory boolean state.
 enum NavigatorMode: String, CaseIterable, Identifiable {
     case folders, search, filter, tags
@@ -96,15 +96,23 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         query.search = ""; clearFilters()
     }
     func clearFilters() {
-        query.minimumRating = 0; query.flag = nil; query.label = nil; query.tag = nil; query.availability = .all
+        query.minimumRating = 0; query.flag = nil; query.label = nil; query.tag = nil; query.availability = .all; query.exposure = .all
         query.camera = ""; query.lens = ""; query.format = nil; query.captureDateFrom = nil; query.captureDateThrough = nil
     }
     var filtersActive: Bool {
-        query.minimumRating != 0 || query.flag != nil || query.label != nil || query.tag != nil || query.availability != .all
+        query.minimumRating != 0 || query.flag != nil || query.label != nil || query.tag != nil || query.availability != .all || query.exposure != .all
             || !query.camera.isEmpty || !query.lens.isEmpty || query.format != nil || query.captureDateFrom != nil || query.captureDateThrough != nil
+    }
+    var gridCurrentID: String?
+    var gridFocusRequest = 0
+    var currentPhoto: Asset? {
+        if let gridCurrentID, selection.contains(gridCurrentID),
+           let current = assets.first(where:{ $0.id == gridCurrentID }) { return current }
+        return assets.first { selection.contains($0.id) }
     }
     var selection: Set<String> = [] {
         didSet {
+            if let gridCurrentID, !selection.contains(gridCurrentID) { self.gridCurrentID = nil }
             selectedSnapshots = selectedSnapshots.filter { selection.contains($0.key) }
             for asset in assets where selection.contains(asset.id) { selectedSnapshots[asset.id] = asset }
         }
@@ -143,6 +151,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     /// Two filename lines, section padding and space for the horizontal scroller.
     var filmstripHeight: CGFloat { filmstripThumbnailSize + 44 + 16 + 16 }
     var searchFocusRequest = 0
+    var keywordFocusRequest = 0
     let scanStatus = ScanStatus()
     var scanIssues: [ScanIssue] = []
     var scanFailureCount = 0
@@ -239,6 +248,8 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var lastProgressRefresh = Date.distantPast
     var selected: [Asset] { selectedSnapshots.values.sorted { ($0.name,$0.id) < ($1.name,$1.id) } }
+    var hasSelectedPhotos: Bool { !selectedSnapshots.isEmpty }
+    var selectedPhotoIDs: Set<String> { Set(selectedSnapshots.keys) }
     var visibleSelected: [Asset] { assets.filter { selection.contains($0.id) } }
     var selectedOnOtherPages: Int { selected.count - visibleSelected.count }
     func selectAllInScope() {
@@ -373,7 +384,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         let request = request
         let requestedPage = page
         guard currentFolder != nil || request.scope == .library else {
-            folders = rootFolders; assets = []; total = 0; selection = []; return
+            folders = rootFolders; assets = []; total = 0; selection = []; tagCounts = []; return
         }
         do {
             if let folder = currentFolder { await loadChildren(folder) }
@@ -385,7 +396,9 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             let versioned = await thumbnails.versions(of:result.assets,choice:versionChoice)
             guard generation == refreshGeneration, request == self.request, requestedPage == page else { return }
             total = result.total; assets = versioned; loadedPage = requestedPage
-            tagCounts = (try? await repository.tagCounts(request)) ?? []
+            let counts = try await repository.tagCounts(request)
+            guard generation == refreshGeneration, request == self.request, requestedPage == page else { return }
+            tagCounts = counts
             if !inspecting.isEmpty { inspecting = inspecting.map { shown in assets.first { $0.id == shown.id } ?? shown } }
             let selectedRecords = try await repository.selectionAssets(ids:selection,matching:request)
             guard generation == refreshGeneration, request == self.request, requestedPage == page else { return }
@@ -496,6 +509,30 @@ enum HistogramMode: String, CaseIterable, Identifiable {
         await refresh()
     }
     func cancelScan() { scanTask?.cancel() }
+    var canAnalyzeExposure: Bool {
+        canMaintainLibrary && !roots.isEmpty && (currentFolder != nil || query.scope == .library) && query.availability != .missing
+    }
+    func analyzeExposure() {
+        guard canAnalyzeExposure else { return }
+        let scope = request
+        scanning = true; scanStatus.text = "正在分析曝光…"
+        scanTask = Task {
+            defer { scanning = false; scanTask = nil }
+            do {
+                let report = try await ExposureAnalysis.run(matching:scope,repository:repository,originals:originalThumbnails) { report in
+                    await MainActor.run { self.scanStatus.text = "正在分析曝光 \(report.processed)/\(report.total)" }
+                }
+                let title = Task.isCancelled ? "曝光分析已取消" : "曝光分析完成"
+                scanStatus.text = "\(title)，新增 \(report.saved) 张" + (report.failed == 0 ? "" : "，\(report.failed) 张未能读取")
+            } catch {
+                scanStatus.text = "曝光分析未完成"
+                self.error = error.localizedDescription
+            }
+            // A cancelled pass still committed its last batch. Give the query a
+            // fresh task so the command service can show those results.
+            await Task { await refresh(resetPage:query.exposure != .all) }.value
+        }
+    }
     private func appendScanReport(_ report: ScanReport) {
         scanFailureCount += report.failed
         scanIssues += report.issues.prefix(max(0,1000 - scanIssues.count))
@@ -550,7 +587,7 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     }
     func navigate(_ delta: Int) {
         guard !assets.isEmpty, !navigatingPage else { return }
-        let anchor = inspecting.first?.id ?? visibleSelected.first?.id
+        let anchor = inspecting.first?.id ?? currentPhoto?.id
         let current = assets.firstIndex { $0.id == anchor } ?? 0
         let next = current + delta
         if next < 0 || next >= assets.count {
@@ -583,7 +620,13 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             inspecting = selected.isEmpty ? Array(assets.prefix(1)) : selected
         }
         guard !inspecting.isEmpty else { return }
-        inspectorFocus = inspecting.first?.id
+        // Keep the current photo on screen even in a selection larger than four.
+        if let target = asset ?? currentPhoto, let index = inspecting.firstIndex(where:{ $0.id == target.id }) {
+            if index >= 4 { inspecting.swapAt(3,index) }
+            inspectorFocus = target.id
+        } else {
+            inspectorFocus = inspecting.first?.id
+        }
         inspectorWindow.show(self)
         let shown = Array(inspecting.prefix(4)), choice = versionChoice
         Task {
@@ -594,8 +637,13 @@ enum HistogramMode: String, CaseIterable, Identifiable {
     }
     func closeInspector() {
         guard !inspecting.isEmpty else { return }
+        if let id = inspectorFocus, assets.contains(where:{ $0.id == id }) {
+            if selection.isEmpty { selection = [id] }
+            if selection.contains(id) { gridCurrentID = id }
+        }
         inspecting = []; inspectorFocus = nil
         inspectorWindow.close()
+        gridFocusRequest += 1
     }
     /// A double-click on a photo shown large — the inspector's or the gallery's:
     /// the inspector closes if it is up, and that photo, alone, goes into the
@@ -736,6 +784,16 @@ enum HistogramMode: String, CaseIterable, Identifiable {
             } catch { self.error = error.localizedDescription }
         }
     }
+    func changeKeyword(_ name: String, ids: Set<String>, present: Bool) async -> Bool {
+        guard canMaintainLibrary, !ids.isEmpty, ids == selectedPhotoIDs else { return false }
+        operating = true
+        defer { operating = false }
+        do {
+            try await repository.setManualKeyword(name,ids:ids,present:present)
+            await refresh(resetPage:query.tag != nil)
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
     /// Classifies everything the current scope matches, not just the page on
     /// screen, and reuses the scan's progress and cancel button — it is the same
     /// kind of long pass over the library.
@@ -754,13 +812,14 @@ enum HistogramMode: String, CaseIterable, Identifiable {
                     guard !asset.missing else { continue }
                     // The 512 px preview is what the grid already cached.
                     guard let image = try? await originalThumbnails.image(for:asset,pixels:512) else { continue }
-                    pending[asset.id] = (try? await classifier.categories(for:image)) ?? []
+                    guard let names = try? await classifier.categories(for:image) else { continue }
+                    pending[asset.id] = names
                     if pending.count >= 200 { try await repository.setTags(pending); pending = [:] }
                     if done % 20 == 0 { scanStatus.text = "正在分类：\(done)/\(targets.count)" }
                 }
                 if !pending.isEmpty { try await repository.setTags(pending) }
                 scanStatus.text = Task.isCancelled ? "分类已取消，已完成的部分保留" : "分类完成：\(done) 张"
-                await refresh()
+                await Task { await refresh() }.value
             } catch { scanStatus.text = "分类未完成"; self.error = error.localizedDescription }
         }
     }

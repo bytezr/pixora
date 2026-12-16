@@ -50,7 +50,9 @@ with tempfile.TemporaryDirectory(prefix='xpix-integration-') as temp:
     keys=[line.split()[0] for line in run('lut').splitlines()]
     assert keys == sorted(['NN','NEG','NCG','VV','VV2'])
     run('crop',input,'-x','10','-y','20','-w','100','-h','50','-o',root/'crop.png')
-    assert inspect(root/'crop.png') == dict(width=100,height=50,type='public.png')
+    cropped = inspect(root/'crop.png')
+    assert (cropped['width'], cropped['height'], cropped['type']) == (100, 50, 'public.png')
+    assert cropped['depth'] == 8
     run('crop',input,'-w','0','-h','20',ok=False)
     run('resize',input,'-w','80','-h','80','-k','false','-o',root/'stretch.png')
     assert inspect(root/'stretch.png')['height'] == 80
@@ -73,6 +75,16 @@ with tempfile.TemporaryDirectory(prefix='xpix-integration-') as temp:
     assert (root/'q95.jpg').stat().st_size > (root/'q10.jpg').stat().st_size * 1.5
     cfg.write_text('[output]\nformat="png"\n')
     run('adjust',input,'-c',cfg,'-o',root/'mismatch.jpg',ok=False)
+    for ext, space, profile in [('png','display-p3','Display P3'), ('tiff','adobe-rgb','Adobe RGB (1998)')]:
+        cfg.write_text(f'[output]\nformat="{ext}"\nbit_depth=16\ncolor_space="{space}"\n')
+        output = root/f'wide.{ext}'
+        run('process',input,'-c',cfg,'-o',output)
+        encoded = inspect(output)
+        assert encoded['type'] == 'public.'+ext and encoded['depth'] == 16, encoded
+        assert encoded['profile'] == profile, encoded
+    cfg.write_text('[output]\nbit_depth=16\n')
+    run('process',input,'-c',cfg,'-o',root/'invalid-16.jpg',ok=False)
+    assert not (root/'invalid-16.jpg').exists()
     cube=root/'identity.cube'
     cube.write_text('LUT_3D_SIZE 2\n'+'\n'.join(f'{r} {g} {b}' for b in [0,1] for g in [0,1] for r in [0,1]))
     run('adjust',input,'--cube',cube,'-o',root/'cube.png')

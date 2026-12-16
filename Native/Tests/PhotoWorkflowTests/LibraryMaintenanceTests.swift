@@ -77,18 +77,85 @@ final class LibraryMaintenanceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath:work.path))
         try await service.recoverInterruptedRestore()
     }
+    private func modifyFixture(_ url: URL, sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path,&db,SQLITE_OPEN_READWRITE,nil) == SQLITE_OK,
+              sqlite3_exec(db,sql,nil,nil,nil) == SQLITE_OK else {
+            throw LibraryError.database("无法准备测试索引")
+        }
+    }
+    func testBehaviorMismatchedBackupSchemaCannotReplaceLiveMarks() async throws {
+        let (base,repository,_,asset,_) = try await fixture()
+        let backup = base.appendingPathComponent("incomplete.sqlite")
+        try await repository.backup(to:backup)
+        try modifyFixture(backup,sql:"ALTER TABLE asset_tags DROP COLUMN source;")
+        try await repository.mark(ids:[asset.id],rating:1)
+        XCTAssertThrowsError(try PhotoRepository.validateBackup(backup))
+        do {
+            try await repository.restore(from:backup)
+            XCTFail("Incomplete schema must be rejected before the copy")
+        } catch LibraryError.database {}
+        let live = try await repository.asset(id:asset.id)
+        XCTAssertEqual(live.rating,1)
+    }
+    func testBehaviorNewerIndexVersionIsRejectedOnOpenAndRestore() async throws {
+        let (base,repository,_,_,_) = try await fixture()
+        let backup = base.appendingPathComponent("newer.sqlite")
+        try await repository.backup(to:backup)
+        try modifyFixture(backup,sql:"PRAGMA user_version=999;")
+        XCTAssertThrowsError(try PhotoRepository(url:backup))
+        XCTAssertThrowsError(try PhotoRepository.validateBackup(backup))
+    }
+    func testBehaviorFailedMultiVersionUpgradeRollsBackEarlierSteps() async throws {
+        let (base,repository,_,asset,_) = try await fixture()
+        let legacy = base.appendingPathComponent("partial.sqlite")
+        try await repository.backup(to:legacy)
+        // A leftover source column makes the final v4 ALTER fail after adding v3's trashed column.
+        try modifyFixture(legacy,sql:"ALTER TABLE assets DROP COLUMN trashed; ALTER TABLE assets DROP COLUMN exposure; PRAGMA user_version=2;")
+        XCTAssertThrowsError(try PhotoRepository(url:legacy))
+        try modifyFixture(legacy,sql:"ALTER TABLE asset_tags DROP COLUMN source;")
+        // An intact v2 baseline can now be validated and upgraded from scratch.
+        try PhotoRepository.validateBackup(legacy)
+        let upgraded = try PhotoRepository(url:legacy)
+        let restored = try await upgraded.asset(id:asset.id)
+        XCTAssertEqual(restored.rating,4)
+    }
     func testBehaviorVersionTwoDatabaseRestoreMigratesWithoutLosingMarks() async throws {
         let (base,repository,_,asset,_) = try await fixture()
         let legacy = base.appendingPathComponent("legacy.sqlite")
         try await repository.backup(to:legacy)
-        var db: OpaquePointer?; XCTAssertEqual(sqlite3_open(legacy.path,&db),SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db,"ALTER TABLE assets DROP COLUMN trashed; PRAGMA user_version=2;",nil,nil,nil),SQLITE_OK)
-        sqlite3_close(db)
+        try modifyFixture(legacy,sql:"ALTER TABLE assets DROP COLUMN trashed; ALTER TABLE assets DROP COLUMN exposure; ALTER TABLE asset_tags DROP COLUMN source; PRAGMA user_version=2;")
         try await repository.mark(ids:[asset.id],rating:1)
         try await repository.restore(from:legacy)
         let restored = try await repository.asset(id:asset.id); XCTAssertEqual(restored.rating,4)
         try await repository.archiveTrashedAsset(id:asset.id)
         let hidden = try await repository.query(PhotoQuery()); XCTAssertEqual(hidden.total,0)
+    }
+    func testBehaviorVersionThreeUpgradeAndBackupKeepTagSourcesExposureAndMarks() async throws {
+        let (base,repository,_,asset,_) = try await fixture()
+        let legacy = base.appendingPathComponent("legacy.sqlite")
+        try await repository.backup(to:legacy)
+        try modifyFixture(legacy,sql:"ALTER TABLE assets DROP COLUMN exposure; ALTER TABLE asset_tags DROP COLUMN source; PRAGMA user_version=3;")
+        try await repository.restore(from:legacy)
+        var query = PhotoQuery(); query.exposure = .unanalyzed; query.tag = "landscape"
+        let original = try await repository.query(query)
+        XCTAssertEqual(original.assets.first?.id,asset.id)
+        XCTAssertEqual(original.assets.first?.rating,4); XCTAssertEqual(original.assets.first?.flag,1); XCTAssertEqual(original.assets.first?.label,2)
+        let manual = try await repository.manualKeywordCounts(ids:[asset.id]); XCTAssertTrue(manual.isEmpty)
+        try await repository.setManualKeyword("landscape",ids:[asset.id],present:true)
+        let thumbnails = try ThumbnailService(directory:base.appendingPathComponent("cache"))
+        let report = try await ExposureAnalysis.run(matching:query,repository:repository,originals:thumbnails)
+        XCTAssertEqual(report.saved,1)
+        let current = base.appendingPathComponent("new.sqlite")
+        try await repository.backup(to:current)
+        try await repository.setManualKeyword("landscape",ids:[asset.id],present:false)
+        try await repository.restore(from:current)
+        try await repository.setTags([asset.id:[]])
+        query.exposure = .underexposed
+        let restored = try await repository.query(query)
+        XCTAssertEqual(restored.assets.first?.id,asset.id)
+        XCTAssertEqual(restored.assets.first?.rating,4)
     }
     private func moved(_ base: URL,_ repository: PhotoRepository,_ root: FolderRoot,_ asset: Asset) async throws -> (FolderRoot,URL) {
         let folder = base.appendingPathComponent("relocated")

@@ -7,6 +7,8 @@ struct PhotoGrid: NSViewRepresentable {
     var assets: [Asset]
     var folders: [BrowserFolder]
     @Binding var selection: Set<String>
+    @Binding var currentID: String?
+    var focusRequest = 0
     var thumbnailSize: Double
     let service: AssetPreviewService
     /// Vertical is the thumbnail grid; horizontal is the gallery's filmstrip. Both
@@ -48,9 +50,9 @@ struct PhotoGrid: NSViewRepresentable {
         grid.dataSource = context.coordinator; grid.delegate = context.coordinator
         context.coordinator.grid = grid
         grid.keyHandler = { context.coordinator.parent.key($0) }
-        grid.selectionChanged = { [weak grid,weak coordinator = context.coordinator] in
+        grid.selectionChanged = { [weak grid,weak coordinator = context.coordinator] index,extend in
             guard let grid,let coordinator else { return }
-            coordinator.publish(grid)
+            coordinator.publish(grid,preferred:index,extend:extend)
         }
         grid.openAction = { context.coordinator.open($0) }
         grid.doubleClickAction = { context.coordinator.doubleClick($0) }
@@ -79,7 +81,9 @@ struct PhotoGrid: NSViewRepresentable {
             scroll.scrollerInsets = NSEdgeInsets(top:topInset,left:0,bottom:bottomInset,right:0)
         }
         let previous = stamps(old), current = stamps(self)
-        if previous.map(\.id) != current.map(\.id) || grid.numberOfItems(inSection:0) != count {
+        let ids = current.map(\.id)
+        if previous.map(\.id) != ids || grid.numberOfItems(inSection:0) != count {
+            grid.anchor = nil
             grid.reloadData()
         } else {
             // Reloading everything for a single star drops the scroll position and
@@ -104,22 +108,31 @@ struct PhotoGrid: NSViewRepresentable {
         // the item a ⇧-click measures its range from, and writing it back on every
         // update left ⇧ and ⌘ both behaving like a plain click on one item.
         let wanted = Set((0..<count).filter { selection.contains(id(at:$0)) }.map { IndexPath(item:$0,section:0) })
-        if grid.selectionIndexPaths != wanted { grid.selectionIndexPaths = wanted }
-        // The filmstrip must follow a selection made anywhere else — the stage above
-        // it, the grid before the view was switched, or the arrow keys.
-        if axis == .horizontal, old.selection != selection || resized, !wanted.isEmpty {
-            grid.layoutSubtreeIfNeeded()
-            grid.scrollToItems(at:grid.selectionIndexPaths,scrollPosition:.centeredHorizontally)
+        if grid.selectionIndexPaths != wanted {
+            grid.anchor = nil
+            grid.selectionIndexPaths = wanted
         }
-        if old.resetToken != resetToken {
+        let index = GridSelection.currentIndex(in:ids,selection:selection,preferred:currentID)
+        let moved = grid.currentIndex != index
+        grid.currentIndex = index
+        if context.coordinator.initialPosition || old.resetToken != resetToken {
+            context.coordinator.initialPosition = false
+            grid.layoutSubtreeIfNeeded()
             scroll.contentView.scroll(to:NSPoint(x:0,y:-topInset))
             scroll.reflectScrolledClipView(scroll.contentView)
         }
+        let returning = old.focusRequest != focusRequest
+        if returning {
+            grid.anchor = index
+            scroll.window?.makeFirstResponder(grid)
+        }
+        if returning || (axis == .horizontal && (moved || resized)) { grid.revealCurrent() }
         context.coordinator.updating = false
     }
     final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
         var parent: PhotoGrid; var updating = false
-        weak var grid: NSCollectionView?
+        var initialPosition = true
+        weak var grid: KeyboardCollectionView?
         init(_ parent: PhotoGrid) {
             self.parent = parent
             super.init()
@@ -135,6 +148,7 @@ struct PhotoGrid: NSViewRepresentable {
         func collectionView(_ collectionView: NSCollectionView,numberOfItemsInSection section: Int) -> Int { parent.count }
         func collectionView(_ collectionView: NSCollectionView,itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
             let cell = collectionView.makeItem(withIdentifier:NSUserInterfaceItemIdentifier("photo"),for:indexPath) as! PhotoCell
+            cell.keyboardCurrent = grid?.keyboardIndex == indexPath.item
             cell.configureCaption(filmstrip:parent.axis == .horizontal)
             if indexPath.item < parent.folders.count { cell.configure(folder:parent.folders[indexPath.item]) }
             else {
@@ -143,18 +157,23 @@ struct PhotoGrid: NSViewRepresentable {
             }
             return cell
         }
-        func collectionView(_ collectionView: NSCollectionView,didSelectItemsAt indexPaths: Set<IndexPath>) { publish(collectionView) }
+        func collectionView(_ collectionView: NSCollectionView,didSelectItemsAt indexPaths: Set<IndexPath>) {
+            publish(collectionView,preferred:indexPaths.count == 1 ? indexPaths.first?.item : nil)
+        }
         func collectionView(_ collectionView: NSCollectionView,didDeselectItemsAt indexPaths: Set<IndexPath>) { publish(collectionView) }
         /// Publishing an unchanged selection re-renders the whole window and, when the
         /// callback arrives inside an update pass, trips SwiftUI's publishing warning.
-        func publish(_ grid: NSCollectionView) {
+        func publish(_ grid: NSCollectionView,preferred: Int? = nil,extend: Bool? = nil) {
             guard !updating else { return }
             let visible = Set(grid.selectionIndexPaths.compactMap { $0.item < parent.count ? parent.id(at:$0.item) : nil })
             let modifiers = NSApplication.shared.currentEvent?.modifierFlags ?? []
             let ids = GridSelection.mergingPages(parent.selection,visibleIDs:Set((0..<parent.count).map { parent.id(at:$0) }),
-                                                visibleSelection:visible,extend:modifiers.contains(.command) || modifiers.contains(.shift))
-            guard ids != parent.selection else { return }
-            parent.selection = ids
+                                                visibleSelection:visible,extend:extend ?? (modifiers.contains(.command) || modifiers.contains(.shift)))
+            if ids != parent.selection { parent.selection = ids }
+            if let preferred, preferred < parent.count {
+                let id = parent.id(at:preferred)
+                if visible.contains(id), parent.currentID != id { parent.currentID = id }
+            }
         }
         func open(_ index: Int) {
             guard index < parent.count else { return }
@@ -177,6 +196,7 @@ struct PhotoGrid: NSViewRepresentable {
             }
             let asset = parent.assets[index-parent.folders.count]
             if !parent.selection.contains(asset.id) { parent.selection = [asset.id] }
+            parent.currentID = asset.id
             if asset.missing {
                 menu.addItem(ActionMenuItem(title:"定位丢失文件…") { self.parent.locate(asset) })
                 return menu
@@ -222,13 +242,81 @@ final class KeyboardCollectionView: NSCollectionView {
     var openAction: ((Int)->Void)?
     var doubleClickAction: ((Int)->Void)?
     var contextAction: ((Int)->NSMenu?)?
-    var selectionChanged: (() -> Void)?
+    var selectionChanged: ((Int?,Bool) -> Void)?
+    var currentIndex: Int? {
+        didSet { if currentIndex != oldValue { updateKeyboardTarget() } }
+    }
+    private var hasKeyboardFocus = false
+    var keyboardIndex: Int? { hasKeyboardFocus ? currentIndex : nil }
+    private func updateKeyboardTarget() {
+        for case let cell as PhotoCell in visibleItems() {
+            cell.keyboardCurrent = keyboardIndex != nil && indexPath(for:cell)?.item == keyboardIndex
+        }
+    }
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        hasKeyboardFocus = true; updateKeyboardTarget()
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        hasKeyboardFocus = false; updateKeyboardTarget()
+        return true
+    }
     /// The item a ⇧-click measures its run from: the last one clicked without it.
-    private var anchor: Int?
+    var anchor: Int? { didSet { keyboardBase = nil } }
+    private var keyboardBase: Set<Int>?
+    func revealCurrent() {
+        guard let currentIndex, let layout = collectionViewLayout as? NSCollectionViewFlowLayout else { return }
+        layoutSubtreeIfNeeded()
+        let path = IndexPath(item:currentIndex,section:0)
+        if layout.scrollDirection == .horizontal {
+            scrollToItems(at:[path],scrollPosition:.centeredHorizontally)
+        } else if var frame = layout.layoutAttributesForItem(at:path)?.frame, let scroll = enclosingScrollView {
+            // Keep an already visible tile in place, clear of the floating bars.
+            frame.origin.y -= scroll.contentInsets.top
+            frame.size.height += scroll.contentInsets.top + scroll.contentInsets.bottom
+            scrollToVisible(frame)
+        }
+    }
+    /// AppKit navigates from the first selected path after a programmatic
+    /// selection. The inspector can return to any one of those paths.
+    private func moveCurrent(_ event: NSEvent) -> Bool {
+        guard (123...126).contains(event.keyCode),
+              event.modifierFlags.intersection([.command,.option,.control]).isEmpty,
+              let currentIndex, let layout = collectionViewLayout as? NSCollectionViewFlowLayout else { return false }
+        let count = numberOfItems(inSection:0)
+        var step = 1
+        if event.keyCode >= 125, layout.scrollDirection == .vertical {
+            // Use the laid-out first row so resizing, insets and spacing all agree.
+            let y = layout.layoutAttributesForItem(at:IndexPath(item:0,section:0))?.frame.minY
+            while step < count, layout.layoutAttributesForItem(at:IndexPath(item:step,section:0))?.frame.minY == y { step += 1 }
+        }
+        let next = currentIndex + (event.keyCode == 123 || event.keyCode == 126 ? -step : step)
+        guard (0..<count).contains(next) else { return true }
+        let extend = event.modifierFlags.contains(.shift) && allowsMultipleSelection
+        if extend {
+            if anchor == nil { anchor = currentIndex }
+            let base = keyboardBase ?? Set(selectionIndexPaths.map(\.item))
+            keyboardBase = base
+            let run = GridSelection.extending(base,from:anchor ?? currentIndex,to:next)
+            selectionIndexPaths = Set(run.map { IndexPath(item:$0,section:0) })
+        } else {
+            anchor = next
+            selectionIndexPaths = [IndexPath(item:next,section:0)]
+        }
+        self.currentIndex = next
+        selectionChanged?(next,extend)
+        revealCurrent()
+        return true
+    }
     override func keyDown(with event: NSEvent) {
-        if event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command, event.charactersIgnoringModifiers == "a" { selectAll(nil); selectionChanged?(); return }
+        if moveCurrent(event) { return }
+        if event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command, event.charactersIgnoringModifiers == "a" {
+            keyboardBase = nil; selectAll(nil); selectionChanged?(currentIndex,true); return
+        }
         if event.keyCode == 36 || event.charactersIgnoringModifiers == " " {
-            if let index = selectionIndexPaths.sorted(by: { $0.item < $1.item }).first { openAction?(index.item); return }
+            if let index = currentIndex, selectionIndexPaths.contains(IndexPath(item:index,section:0)) { openAction?(index); return }
         }
         if keyHandler?(event) != true { super.keyDown(with:event) }
     }
@@ -237,20 +325,22 @@ final class KeyboardCollectionView: NSCollectionView {
     /// `NSTableView`, it treats every modified click as a toggle, so a ⇧-click
     /// added one item instead of a run. ⌘-click stays the collection view's own.
     override func mouseDown(with event: NSEvent) {
+        keyboardBase = nil
         guard let index = indexPathForItem(at:convert(event.locationInWindow,from:nil)) else {
             super.mouseDown(with:event); return
         }
         let extend = event.modifierFlags.contains(.shift) && allowsMultipleSelection
         if extend,let anchor {
+            window?.makeFirstResponder(self)
             let run = GridSelection.extending(Set(selectionIndexPaths.map(\.item)),from:anchor,to:index.item)
             selectionIndexPaths = Set(run.map { IndexPath(item:$0,section:0) })
             // A programmatic selection never calls the delegate, so it is announced
             // here or the rest of the window never hears about it.
-            selectionChanged?()
+            selectionChanged?(index.item,true)
             return
         }
         super.mouseDown(with:event)
-        selectionChanged?()
+        selectionChanged?(index.item,extend || event.modifierFlags.contains(.command))
         anchor = GridSelection.anchor(after:index.item,extend:extend,previous:anchor)
         if event.clickCount == 2 { doubleClickAction?(index.item) }
     }
@@ -288,6 +378,7 @@ final class PhotoTileView: NSView {
     }
     var marks: [NSStackView] { [flagMark,labelMark,starMark] }
     var isFolder = false
+    var keyboardCurrent = false { didSet { if keyboardCurrent != oldValue { updateSelectionAppearance() } } }
     var isSelected = false { didSet { updateSelectionAppearance() } }
     override init(frame: NSRect) {
         super.init(frame:frame); wantsLayer = true; layer?.cornerRadius = 5
@@ -390,9 +481,15 @@ final class PhotoTileView: NSView {
     }
     func updateSelectionAppearance() {
         guard let layer else { return }
+        let active = window?.isKeyWindow ?? false
+        let focused = keyboardCurrent && isSelected && active
+        caption.drawsBackground = focused
+        caption.backgroundColor = focused ? .selectedContentBackgroundColor : .clear
+        caption.textColor = focused ? .alternateSelectedControlTextColor : .labelColor
+        caption.font = .systemFont(ofSize:12,weight:focused ? .semibold : .regular)
+        setAccessibilityValue(focused ? "键盘当前项" : nil)
         layer.borderWidth = isSelected ? 2 : 0
         guard isSelected else { layer.borderColor = nil; layer.backgroundColor = nil; return }
-        let active = window?.isKeyWindow ?? false
         let tint = active ? NSColor.controlAccentColor : NSColor.unemphasizedSelectedContentBackgroundColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer.borderColor = tint.cgColor
@@ -404,6 +501,10 @@ final class PhotoCell: NSCollectionViewItem {
     private var tile: PhotoTileView { view as! PhotoTileView }
     private var task: Task<Void,Never>?
     override func loadView() { view = PhotoTileView(frame:.zero) }
+    var keyboardCurrent: Bool {
+        get { tile.keyboardCurrent }
+        set { tile.keyboardCurrent = newValue }
+    }
     override var isSelected: Bool { didSet { tile.isSelected = isSelected } }
     override func prepareForReuse() { task?.cancel(); tile.picture.image = nil; super.prepareForReuse() }
     func configureCaption(filmstrip: Bool) {

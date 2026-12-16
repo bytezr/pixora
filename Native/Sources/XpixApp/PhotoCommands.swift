@@ -110,8 +110,15 @@ struct PhotoCommands: Commands {
                 }.keyboardShortcut(KeyEquivalent(Character(String(rating))),modifiers:[.command,.option])
             }
             Divider()
-            Button("为当前范围分类") { model.classify() }
-                .disabled(model.scanning || model.operating)
+            Button("分析当前范围的曝光",action:model.analyzeExposure).disabled(!model.canAnalyzeExposure)
+            Picker("曝光",selection:$model.query.exposure) {
+                ForEach(ExposureFilter.allCases) { state in Text(state.title).tag(state) }
+            }
+            Divider()
+            Button("管理所选照片的关键词…") { model.navigator = .tags; model.keywordFocusRequest += 1 }
+                .disabled(!model.canMaintainLibrary || !model.hasSelectedPhotos)
+            Button(model.hasSelectedPhotos ? "为所选照片分类" : "为当前范围分类") { model.classify() }
+                .disabled(!model.canMaintainLibrary)
             Button("显示全部分类") { model.query.tag = nil }.disabled(model.query.tag == nil)
             Divider()
             Button("清除筛选",action:model.clearFilters).keyboardShortcut("a",modifiers:[.command,.option])

@@ -8,6 +8,8 @@ struct ShortcutsView: View {
     struct Shortcut: Identifiable { let keys: String; let action: String; var id: String { action } }
     static let groups: [(String,[Shortcut])] = [
         ("浏览",[
+            Shortcut(keys:"方向键",action:"移动到相邻照片，文件名高亮"),
+            Shortcut(keys:"⇧ + 方向键",action:"扩展或缩小连续选择"),
             Shortcut(keys:"空格 / ↩",action:"查看所选照片"),
             Shortcut(keys:"双击照片",action:"编辑这张照片（网格、胶片条与画廊大图）"),
             Shortcut(keys:"⌘F",action:"查找照片与拍摄条件"),

@@ -5,7 +5,16 @@ opacity = 0.7
 color = "#FFFFFF"
 margin = 160
 font_name = "Helvetica"
+offset_x = 0.0
+offset_y = 0.0
+plate = false
+plate_color = "#000000"
+plate_opacity = 0.35
+plate_padding = 0.6
+plate_radius = 1.0
 
 [output]
 quality = 95
 format = "auto"
+bit_depth = 8
+color_space = "srgb"

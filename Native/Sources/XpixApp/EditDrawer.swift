@@ -328,6 +328,7 @@ struct EditDrawer: View {
     /// photo last edited.
     private var filmstrip: some View {
         PhotoGrid(assets:model.assets,folders:[],selection:$model.selection,
+                  currentID:$model.gridCurrentID,
                   thumbnailSize:model.filmstripThumbnailSize,service:model.thumbnails,axis:.horizontal,
                   topInset:0,bottomInset:0,
                   resetToken:"\(model.currentFolder?.path ?? "")#\(model.page)",

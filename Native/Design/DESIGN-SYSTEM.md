@@ -208,7 +208,7 @@ macOS 26+ 的系统控件采用其原生 Liquid Glass 表现；自定义玻璃 A
 
 建议在 `Native/Sources/XpixApp/DesignSystem/` 集中定义 `XpixSpacing`、`XpixTypography`、`XpixMetrics` 与语义颜色适配；只抽取重复规则，不重新封装整套系统按钮。该目录属于后续实现计划，本次仅交付规范。
 
-状态更新：2026-09-22。`[x]` 表示已在源码落地，`[ ]` 表示仍是计划。
+状态更新：2026-12-16。`[x]` 表示已在源码落地，`[ ]` 表示仍是计划。
 
 | 优先级 | 代码位置 | 项目 | 状态 |
 | --- | --- | --- | --- |
@@ -216,7 +216,7 @@ macOS 26+ 的系统控件采用其原生 Liquid Glass 表现；自定义玻璃 A
 | P0 | `PhotoGrid.swift` | 非活动窗口选择态（`unemphasizedSelectedContentBackgroundColor`） | `[x]` |
 | P0 | `PhotoGrid.swift` | 外观/强调色变化时重解析 `CGColor` | `[x]` |
 | P0 | `PhotoGrid.swift` | 单元格 VoiceOver 描述（文件名 + 评分 + 旗标 + 色标） | `[x]` |
-| P0 | `PhotoGrid.swift` | 键盘当前项与选中项分别表达 | `[ ]` |
+| P0 | `PhotoGrid.swift` | 键盘当前项高亮文件名，选中项保留轮廓 | `[x]` |
 | P0 | `XpixApp.swift` | 色标命中区 13 pt → 24 pt；「无色标」改为描边样式 | `[x]` |
 | P0 | `XpixApp.swift` | 标记栏标明「当前页」选择范围 | `[x]` |
 | P0 | `PhotoCommands.swift` | 补齐 Cmd+F（切到搜索模式并聚焦输入框） | `[x]` |
@@ -236,10 +236,11 @@ macOS 26+ 的系统控件采用其原生 Liquid Glass 表现；自定义玻璃 A
 | P1 | `PhotoGrid.swift` | 标记改用 `reloadItems` 差量更新，不再整表 `reloadData` | `[x]` |
 | P1 | `PhotoCommands.swift` | 信息区显隐、缩略图缩放、翻页、返回上级的菜单与快捷键 | `[x]` |
 | P1 | `XpixApp.swift` | 空状态提供「清除搜索 / 清除筛选 / 重新授权 / 添加文件夹」 | `[x]` |
-| P1 | `PreviewView.swift` | 关闭预览后恢复网格焦点与滚动位置 | `[ ]` |
+| P1 | `PhotoGrid.swift`、`LibraryModel.swift` | 关闭预览后恢复网格焦点与滚动位置 | `[x]` |
 | P1 | UI 全局 | 最小窗口下工具栏与标记栏不溢出（需 GUI 验证） | `[ ]` |
 | P2 | UI 全局 | 持久化侧栏宽度、信息区显隐和缩略图尺寸 | `[ ]` |
-| P2 | UI 全局 | 扫描失败逐文件详情与工具栏定制 | `[ ]` |
+| P2 | UI 全局 | 扫描失败逐文件详情与重试 | `[x]` |
+| P2 | UI 全局 | 工具栏定制 | `[ ]` |
 
 交付每次界面变更前，至少检查：
 

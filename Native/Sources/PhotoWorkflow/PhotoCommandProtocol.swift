@@ -71,6 +71,10 @@ public actor PhotoCommandProtocol {
             }
             query.minimumRating = try integer(p["minimumRating"],default:0)
             query.flag = try optionalInteger(p["flag"]); query.label = try optionalInteger(p["label"])
+            guard let exposure = ExposureFilter(rawValue:try string(p["exposure"],default:"all")) else {
+                throw Failure(code:"invalid_params",message:"未知曝光筛选条件")
+            }
+            query.exposure = exposure
             guard let scope = PhotoScope(rawValue:try string(p["scope"],default:"library")),
                   let sort = PhotoSort(rawValue:try string(p["sort"],default:"filename")),
                   let availability = PhotoAvailability(rawValue:try string(p["availability"],default:"all")) else {

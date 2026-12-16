@@ -11,7 +11,7 @@ public struct PhotoCommandDescriptor: Codable, Sendable {
         switch id {
         case .mark: return .init(id:id,mutates:true,jsonSupported:true,parameters:["ids","rating","flag","label"],required:["ids"])
         case .query: return .init(id:id,mutates:false,jsonSupported:true,
-            parameters:["rootID","directory","scope","tag","search","minimumRating","flag","label","sort","availability","camera","lens","format","captureDateFrom","captureDateThrough","offset","limit"],required:[])
+            parameters:["rootID","directory","scope","tag","search","minimumRating","flag","label","sort","availability","exposure","camera","lens","format","captureDateFrom","captureDateThrough","offset","limit"],required:[])
         case .inspect: return .init(id:id,mutates:false,jsonSupported:true,parameters:["id"],required:["id"])
         case .commands, .performance: return .init(id:id,mutates:false,jsonSupported:true,parameters:[],required:[])
         case .exportMarks: return .init(id:id,mutates:true,jsonSupported:true,parameters:["ids","includeUnmarked"],required:["ids"])

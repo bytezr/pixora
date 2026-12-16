@@ -69,9 +69,12 @@ final class WorkflowTests: XCTestCase {
     func testBehaviorProtocolAcceptsCaptureConditionsAndRejectsInvalidDatesFormatsAndAvailability() async throws {
         let (commands,_,_) = try await protocolFixture()
         let adapter = PhotoCommandProtocol(service:commands)
-        let response = try await send(adapter,"catalog.query",params:["format":"png","availability":"available","captureDateFrom":"2024-01-01","camera":"Sony","lens":"FE"])
+        let response = try await send(adapter,"catalog.query",params:["format":"png","availability":"available","exposure":"normal","captureDateFrom":"2024-01-01","camera":"Sony","lens":"FE"])
         XCTAssertEqual(response["ok"] as? Bool,true)
-        for params: [String:Any] in [["format":"pdf"],["availability":"lost"],["captureDateFrom":"2023-02-29"],
+        XCTAssertEqual((response["result"] as? [String:Any])?["total"] as? Int,0)
+        let pending = try await send(adapter,"catalog.query",params:["exposure":"unanalyzed"])
+        XCTAssertEqual((pending["result"] as? [String:Any])?["total"] as? Int,1)
+        for params: [String:Any] in [["format":"pdf"],["availability":"lost"],["exposure":"bright"],["captureDateFrom":"2023-02-29"],
                                    ["captureDateFrom":"2024-03-02","captureDateThrough":"2024-03-01"]] {
             let invalid = try await send(adapter,"catalog.query",params:params)
             XCTAssertEqual((invalid["error"] as? [String:Any])?["code"] as? String,"invalid_params")

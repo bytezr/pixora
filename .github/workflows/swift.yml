@@ -2,7 +2,7 @@ name: Swift macOS
 on: [push, pull_request]
 jobs:
   verify:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build release
@@ -13,5 +13,8 @@ jobs:
         run: python3 scripts/integration.py
       - name: Native library tests
         run: swift test --package-path Native
-      - name: Native macOS app
-        run: xcodebuild -project Native/XpixNative.xcodeproj -scheme XpixNative -configuration Release CODE_SIGNING_ALLOWED=NO build
+      - name: Build and verify the local macOS disk image
+        run: |
+          make dmg
+          cd artifacts
+          shasum -a 256 -c Pixora-*.dmg.sha256
