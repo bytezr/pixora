@@ -1,20 +1,102 @@
 name: Swift macOS
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: macos-latest
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: macos-26
+    outputs:
+      channel: ${{ steps.release.outputs.channel }}
+      commit: ${{ steps.release.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Build release
-        run: swift build -c release
-      - name: Unit tests
-        run: swift test
-      - name: CLI integration
-        run: python3 scripts/integration.py
-      - name: Native library tests
-        run: swift test --package-path Native
-      - name: Build and verify the local macOS disk image
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release tag and prepare notes
+        id: release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
         run: |
-          make dmg
-          cd artifacts
-          shasum -a 256 -c Pixora-*.dmg.sha256
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::Release commits must be on main"
+            exit 1
+          }
+          mkdir -p artifacts
+          python3 scripts/release-notes.py "$GITHUB_REF_NAME" > artifacts/release-notes.md
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then
+            echo "channel=rc" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Unit tests
+        run: make test
+      - name: CLI integration
+        run: make integration
+      - name: Native library and workflow tests
+        run: make native-test
+      - name: Build universal macOS app
+        run: make native
+      - name: Package local build or release candidate
+        if: steps.release.outputs.channel != 'stable'
+        run: XPIX_SKIP_BUILD=1 make dmg
+      - name: Sign and notarize stable release
+        if: steps.release.outputs.channel == 'stable'
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: ./scripts/sign-release.sh
+      - name: Check disk image digest
+        working-directory: artifacts
+        run: shasum -a 256 -c Pixora-*.dmg.sha256
+      - name: Save verified release files or manual test build
+        if: steps.release.outputs.channel != '' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pixora-macos
+          if-no-files-found: error
+          path: |
+            artifacts/Pixora-*.dmg
+            artifacts/Pixora-*.dmg.sha256
+            artifacts/release-notes.md
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.channel == 'rc' || needs.verify.outputs.channel == 'stable'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: pixora-release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pixora-macos
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          BUILT_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$commit" == "$BUILT_COMMIT" ]] || { echo "::error::Tag moved during build"; exit 1; }
+          version=${GITHUB_REF_NAME#v}
+          dmg="Pixora-${version%%-*}.dmg"
+          sha256sum --check "$dmg.sha256"
+          flags=()
+          if [[ "$CHANNEL" == rc ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" "$dmg" "$dmg.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Pixora $version" \
+            --notes-file release-notes.md "${flags[@]}"

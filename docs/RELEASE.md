@@ -53,7 +53,59 @@ hdiutil verify artifacts/Pixora-0.3.0.dmg
 - [ ] 使用 Developer ID 对最终版本签名，完成公证并复验下载后的安装和启动。签名与公证会改变文件摘要，发布时应配对使用同一轮生成的两个文件。
 - [ ] 核准版本和更新说明后，创建对应标签，将 DMG 与 `.dmg.sha256` 一同发布。更新首页的发布状态和下载入口。
 
-### 正式签名与公证
+## GitHub 自动发布
+
+[Swift macOS](../.github/workflows/swift.yml) 将构建和发布分成两个作业。macOS 作业负责测试、打包和计算摘要。仅发布作业拥有 `contents: write`，使用 GitHub 自带的 `GITHUB_TOKEN` 创建 Release，无需另配个人访问令牌。
+
+| 触发方式 | 结果 |
+| --- | --- |
+| 分支推送或 Pull Request | 执行测试、构建和 DMG 校验 |
+| [Actions → Swift macOS](https://github.com/bytezr/xpix/actions/workflows/swift.yml) → Run workflow | 生成 `pixora-macos` 测试包供下载，不创建标签或 Release |
+| 推送 `v0.3.0-rc.1` | 使用 ad-hoc 签名，创建标有未公证提示的 Pre-release，不标为 Latest |
+| 推送 `v0.3.0` | Developer ID 签名与 Apple 公证通过后创建正式 Release，缺少凭据时直接失败 |
+
+### 一次性配置
+
+1. 将工作流与配套脚本合入 GitHub 的 `main`。确认仓库已启用 Actions，并允许工作流为 Release 申请 `contents: write` 权限。
+2. 在仓库规则中限制 `v*` 标签的创建、更新和删除权限，避免非发布人员触发发布。正式版使用的凭据只应交给可信的工作流。
+3. 如需正式发布，在 [Settings → Secrets and variables → Actions](https://github.com/bytezr/xpix/settings/secrets/actions) 中创建以下 Repository secrets。预发行版和手动测试无需这些 Apple 凭据。
+
+| 名称 | 值 |
+| --- | --- |
+| `MACOS_CERTIFICATE_BASE64` | 包含私钥的 Developer ID Application 证书 `.p12` 的 Base64 文本。可用 `base64 -i /path/to/DeveloperID.p12 \| pbcopy` 复制到剪贴板 |
+| `MACOS_CERTIFICATE_PASSWORD` | 导出 `.p12` 时设置的密码 |
+| `APPLE_ID` | 用于 Apple 公证的 Apple 账户邮箱 |
+| `APPLE_TEAM_ID` | 与证书匹配的 Apple Developer 团队 ID |
+| `APPLE_APP_PASSWORD` | 用于公证的 Apple 账户专用密码，请勿填写账户登录密码 |
+
+[签名脚本](../scripts/sign-release.sh) 仅在正式版打包步骤读取凭据，为本次任务创建临时钥匙串，完成后删除。不要将证书、私钥或密码提交到仓库。
+
+### 发布一个版本
+
+先更新 `Native/project.yml` 的版本和构建号，同步生成的 Xcode 工程。在 [README](../README.md) 中使用 `## 0.3.0 更新说明` 这样的二级标题，每条更新用 `- ` 开头并写在独立一行。合入 `main` 后，确认目标提交已通过 CI。
+
+用下列命令预览发布说明并发布测试版。标签必须指向已进入 `main` 的提交，版本号必须与 `MARKETING_VERSION` 一致。
+
+```sh
+git switch main
+git pull --ff-only origin main
+python3 scripts/release-notes.py v0.3.0-rc.1
+git tag -a v0.3.0-rc.1 -m "Pixora 0.3.0 RC 1"
+git push origin refs/tags/v0.3.0-rc.1
+```
+
+测试版验收完毕并确认签名配置后，可以对同一提交发布正式版。若源码已修改，应先发布并验证下一个候选标签，如 `v0.3.0-rc.2`。
+
+```sh
+git tag -a v0.3.0 -m "Pixora 0.3.0" 'v0.3.0-rc.1^{commit}'
+git push origin refs/tags/v0.3.0
+```
+
+在 [Actions](https://github.com/bytezr/xpix/actions/workflows/swift.yml) 查看进度，在 [Releases](https://github.com/bytezr/xpix/releases) 核对说明和两个附件。发布作业会复核标签指向与文件摘要。已有同名 Release 时创建操作会失败，不会覆盖已有附件。若仅凭据配置错误，修正后可重跑原任务。签名和公证会改变摘要，测试版与正式版的校验文件不能互换。
+
+工作流使用 [GitHub 标签过滤](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushbranchestagsbranches-ignoretags-ignore) 和 [gh release create](https://cli.github.com/manual/gh_release_create)。证书与公证配置可参考 [GitHub 的 macOS 签名指南](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) 和 [Apple 公证指南](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。
+
+## 本机手动签名与公证
 
 默认 `make dmg` 使用本地 ad-hoc 签名。正式分发需要可用的 Developer ID Application 身份和已经保存在钥匙串中的 notarytool 配置。可用 `security find-identity -v -p codesigning` 检查本机身份。凭据保存在钥匙串中。
 

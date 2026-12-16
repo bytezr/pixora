@@ -6,6 +6,12 @@ cd "$(dirname "$0")/.."
 SIGN_IDENTITY="${XPIX_SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${XPIX_NOTARY_PROFILE:-}"
 APP=artifacts/native-build/Build/Products/Release/Pixora.app
+sign_options=(--sign "$SIGN_IDENTITY" --timestamp)
+notary_options=(--keychain-profile "$NOTARY_PROFILE" --wait)
+if [ -n "${XPIX_SIGN_KEYCHAIN:-}" ]; then
+  sign_options+=(--keychain "$XPIX_SIGN_KEYCHAIN")
+  notary_options+=(--keychain "$XPIX_SIGN_KEYCHAIN")
+fi
 
 if [ -n "$NOTARY_PROFILE" ] && [ -z "$SIGN_IDENTITY" ]; then
   echo "公证要求 Developer ID 签名，请设置 XPIX_SIGN_IDENTITY" >&2
@@ -42,9 +48,8 @@ ln -s /Applications "$STAGE/Applications"
 
 if [ -n "$SIGN_IDENTITY" ]; then
   echo "==> Developer ID 签名"
-  codesign --force --options runtime --timestamp \
-    --entitlements Native/Xpix.entitlements \
-    --sign "$SIGN_IDENTITY" "$STAGE/Pixora.app"
+  codesign --force --options runtime --entitlements Native/Xpix.entitlements \
+    "${sign_options[@]}" "$STAGE/Pixora.app"
 else
   echo "==> 保留 ad-hoc 签名，仅供本地测试"
 fi
@@ -54,12 +59,12 @@ echo "==> 创建 $NAME ($BUILD)"
 hdiutil create -volname "Pixora $VERSION" -srcfolder "$STAGE" \
   -fs HFS+ -format UDZO -imagekey zlib-level=9 -quiet "$DMG"
 if [ -n "$SIGN_IDENTITY" ]; then
-  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+  codesign --force "${sign_options[@]}" "$DMG"
   codesign --verify --strict "$DMG"
 fi
 if [ -n "$NOTARY_PROFILE" ]; then
   echo "==> 提交 Apple 公证并等待结果"
-  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun notarytool submit "$DMG" "${notary_options[@]}"
   xcrun stapler staple "$DMG"
   xcrun stapler validate "$DMG"
   spctl -a -t open --context context:primary-signature -v "$DMG"

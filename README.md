@@ -56,6 +56,13 @@ make dmg            # 生成 DMG 及 SHA-256 校验文件
 
 `Native/Package.swift` 用于库、测试与基准工具。运行 App 请使用上述 Xcode 工程入口。打包、签名、公证及发布前验收见 [发布清单](docs/RELEASE.md)。
 
+### GitHub 自动发布
+
+[Swift macOS 工作流](.github/workflows/swift.yml) 会在推送代码或创建 PR 时运行测试。手动选择 **Run workflow** 只生成可下载的测试包。将版本标签推到 GitHub 后，工作流会从本页对应版本的更新说明中提取条目，生成 [GitHub Release](https://github.com/bytezr/xpix/releases) 并附上 DMG 与 SHA-256 文件。
+
+- `v0.3.0-rc.1` 发布预发行版，使用 ad-hoc 签名，未经 Apple 公证。
+- `v0.3.0` 发布正式版，需要先[配置签名与公证](docs/RELEASE.md#github-自动发布)。签名或公证失败会停止发布。
+
 ### xpix 命令行
 
 CLI 可用 Swift 5.9+ 和 macOS SDK 单独构建。以下示例将 `photo.jpg` 套用 NEG 预设，缩放并添加相机信息水印。
