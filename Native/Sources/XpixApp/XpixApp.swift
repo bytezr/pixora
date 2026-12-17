@@ -23,12 +23,71 @@ import PhotoLibrary
     }
 }
 
+/// Text input is debounced, while changing a filter reloads the first page immediately.
+private struct LibraryQueryChanges: ViewModifier {
+    let model: LibraryModel
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of:model.versionChoice) { reload() }
+            .task(id:[model.query.search,model.query.camera,model.query.lens]) {
+                do {
+                    try await Task.sleep(for:.milliseconds(250))
+                    try Task.checkCancellation()
+                    await model.refresh(resetPage:true)
+                } catch is CancellationError {} catch {}
+            }
+            .onChange(of:model.query.minimumRating) { reload() }
+            .onChange(of:model.query.flag) { reload() }
+            .onChange(of:model.query.label) { reload() }
+            .onChange(of:model.query.sort) { reload() }
+            .onChange(of:model.query.scope) { reload() }
+            .onChange(of:model.query.tag) { reload() }
+            .onChange(of:model.query.availability) { reload() }
+            .onChange(of:model.query.exposure) { reload() }
+            .onChange(of:model.query.format) { reload() }
+            .onChange(of:model.query.captureDateFrom) { reload() }
+            .onChange(of:model.query.captureDateThrough) { reload() }
+    }
+
+    private func reload() { Task { await model.refresh(resetPage:true) } }
+}
+
 struct LibraryView: View {
     @Bindable var model: LibraryModel
     @State private var pendingRemoval: FolderRoot?
     @FocusState private var searchFocused: Bool
     @State private var dropTargeted = false
+
     var body: some View {
+        workspace
+            .modifier(LibraryQueryChanges(model:model))
+            .alert("操作未完成",isPresented:errorPresented) {
+                Button("好") { model.error = nil }
+            } message: {
+                Text(model.error ?? "")
+            }
+            .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:removalPresented) {
+                Button("移除资料库目录",role:.destructive) {
+                    if let root = pendingRemoval { model.remove(root) }
+                    pendingRemoval = nil
+                }
+            }
+    }
+
+    private var errorPresented: Binding<Bool> {
+        Binding(get:{ model.error != nil },set:{ visible in
+            if !visible && model.error != nil { model.error = nil }
+        })
+    }
+
+    private var removalPresented: Binding<Bool> {
+        Binding(get:{ pendingRemoval != nil },set:{ visible in
+            if !visible && pendingRemoval != nil { pendingRemoval = nil }
+        })
+    }
+
+    private var workspace: some View {
         NavigationSplitView { sidebar } detail: { detail }
         // Anywhere in the window: a folder dragged from Finder is added to the
         // library as if chosen with 添加文件夹. Files are ignored — the library is
@@ -54,29 +113,6 @@ struct LibraryView: View {
         .sheet(item:$model.scanDiagnostics) { report in
             ScanDiagnosticsView(report:report,canRetry:model.canMaintainLibrary,
                                 retry:model.retryFailedFiles,rescan:{ model.scan() })
-        }
-        .onChange(of:model.versionChoice) { reload() }
-        .task(id:[model.query.search,model.query.camera,model.query.lens]) {
-            do {
-                try await Task.sleep(for:.milliseconds(250))
-                try Task.checkCancellation()
-                await model.refresh(resetPage:true)
-            } catch is CancellationError {} catch {}
-        }
-        .onChange(of:model.query.minimumRating) { reload() }
-        .onChange(of:model.query.flag) { reload() }
-        .onChange(of:model.query.label) { reload() }
-        .onChange(of:model.query.sort) { reload() }
-        .onChange(of:model.query.scope) { reload() }
-        .onChange(of:model.query.tag) { reload() }
-        .onChange(of:model.query.availability) { reload() }
-        .onChange(of:model.query.exposure) { reload() }
-        .onChange(of:model.query.format) { reload() }
-        .onChange(of:model.query.captureDateFrom) { reload() }
-        .onChange(of:model.query.captureDateThrough) { reload() }
-        .alert("操作未完成",isPresented:Binding(get:{ model.error != nil },set:{ if !$0 && model.error != nil { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
-        .confirmationDialog("移除目录的索引与标记？原文件不受影响。",isPresented:Binding(get:{ pendingRemoval != nil },set:{ if !$0 && pendingRemoval != nil { pendingRemoval = nil } })) {
-            Button("移除资料库目录",role:.destructive) { if let root = pendingRemoval { model.remove(root) }; pendingRemoval = nil }
         }
     }
 
@@ -623,7 +659,6 @@ struct LibraryView: View {
             else { ScanStatusText(status:model.scanStatus).frame(maxWidth:.infinity,alignment:.leading) }
         }
     }
-    private func reload() { Task { await model.refresh(resetPage:true) } }
     private func handleKey(_ event: NSEvent) -> Bool {
         // Deleting originals needs Command, so a stray Delete in the grid cannot trash files.
         if event.keyCode == 51 || event.keyCode == 117 {
