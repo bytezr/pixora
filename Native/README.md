@@ -19,6 +19,7 @@ make dmg            # 生成本地安装包和校验文件
 - Release 产物在 `artifacts/native-build/Build/Products/Release/Pixora.app`。`make native` 使用通用 macOS 目标，打包前会检查版本、构建号、arm64 和 x86_64 架构。
 - 在 Xcode 中运行 App 请使用 `make native-xcode`。`Native/Package.swift` 仅提供 `PhotoLibrary`、`PhotoWorkflow`、测试和无界面的 `pixora-benchmark`。独立 SwiftPM 可执行文件缺少 App 包，在 macOS 26 及以上可能采用旧版兼容外观。
 - 图标源文件为 `Native/Resources/AppIcon.icon`。macOS 26 及以上由系统处理形状、留白和外观变体，Xcode 为旧版系统生成 `AppIcon.icns`。运行时请保留系统图标，避免在 Dock 和应用切换器中出现尺寸偏差。
+- 为兼容 CI 使用的 Xcode 26.6，保留图标组内的 `refractivity` 参数，省略 `icon.json` 顶层的 `features` 数组。用新版 Icon Composer 保存后请检查这个字段，避免旧版 `actool` 编译图标时崩溃。
 
 ## 当前功能
 

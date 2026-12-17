@@ -1,7 +1,4 @@
 {
-  "features" : [
-    "refractivity"
-  ],
   "fill" : {
     "solid" : "srgb:0.98737,0.98737,0.98737,1.00000"
   },
