@@ -94,7 +94,7 @@ jobs:
           CHANNEL: ${{ needs.verify.outputs.channel }}
           BUILT_COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
-          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
           [[ "$commit" == "$BUILT_COMMIT" ]] || { echo "::error::Tag moved during build"; exit 1; }
           version=${GITHUB_REF_NAME#v}
           dmg="Pixora-${version%%-*}.dmg"

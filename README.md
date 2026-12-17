@@ -4,12 +4,12 @@ Pixora 是一款 macOS 照片管理与编辑工具。添加已有的照片文件
 
 | 产品 | 系统要求 | 当前版本 | 入口 |
 | --- | --- | --- | --- |
-| Pixora 桌面应用 | macOS 14 或更高版本 | **0.3.0 发布候选（构建 3）** | [安装与升级](#安装与升级) · [开发指南](Native/README.md) |
+| Pixora 桌面应用 | macOS 14 或更高版本 | [0.3.0 RC 1（构建 3）](https://github.com/bytezr/xpix/releases/tag/v0.3.0-rc.1) | [安装与升级](#安装与升级) · [开发指南](Native/README.md) |
 | xpix 命令行工具 | macOS 12 或更高版本 | 0.1.0 | [命令、配置与模板](docs/CLI.md) |
 
 ## 0.3.0 更新说明
 
-本版集中改进多选挑片、曝光筛选和关键词管理。当前提供本地测试构建，正式版尚未发布。
+本版集中改进多选挑片、曝光筛选和关键词管理。当前可下载首个预发行版，正式版尚未发布。
 
 - **多选时更容易找到当前照片。** 网格和胶片条用边框标出所选照片，高亮文件名指示键盘当前项。用方向键移动，按住 Shift 扩选或缩选。选中超过四张时，预览仍会显示当前照片。关闭预览后可继续用键盘挑片。
 - **跨页批量管理关键词。** 在「分类 → 手动关键词」输入名称并回车，为所选照片添加关键词。点减号可移除手动关键词。同名自动分类和手动关键词只计一次，重新分类会保留手动添加的内容。
@@ -22,9 +22,9 @@ Pixora 是一款 macOS 照片管理与编辑工具。添加已有的照片文件
 
 **已有资料库请先备份。** 在旧版 Pixora 中结束编辑并等待扫描完成，选择「文件 → 备份资料库…」。备份包含索引、编辑记录、导出设置和水印模板。**原片和 XMP 边车请另行备份。** 新版首次打开旧索引时会自动升级。只支持索引版本 3 的旧程序无法打开升级后的资料库，单独换回旧程序无法回退数据。
 
-本地 DMG 包含 Apple 芯片和 Intel 两种架构的 Pixora.app。当前使用 ad-hoc 签名，未经 Apple 公证，仅供本机测试。命令行工具需单独构建。
+RC 1 的 DMG 包含支持 Apple 芯片和 Intel 的 Pixora.app。**预发行版使用 ad-hoc 签名，未经 Apple 公证，macOS 可能阻止启动。** 命令行工具需单独构建。
 
-1. 在仓库根目录运行 `make dmg`，或使用已生成的 `artifacts/Pixora-0.3.0.dmg` 及同目录下的 `.dmg.sha256` 文件。
+1. 将 [Pixora-0.3.0.dmg](https://github.com/bytezr/xpix/releases/download/v0.3.0-rc.1/Pixora-0.3.0.dmg) 和 [SHA-256 校验文件](https://github.com/bytezr/xpix/releases/download/v0.3.0-rc.1/Pixora-0.3.0.dmg.sha256) 下载到同一目录。若从源码运行 `make dmg`，请使用 `artifacts/` 中同一次构建生成的两个文件。
 2. 在安装包所在目录运行 `shasum -a 256 -c Pixora-0.3.0.dmg.sha256`，确认输出 `OK`。
 3. 退出正在运行的 Pixora，打开 DMG，将 Pixora 拖入「应用程序」。推出磁盘映像后，从「应用程序」启动。
 4. 升级后抽查评分、关键词和编辑记录。需要恢复时，选择「文件 → 恢复资料库备份…」。支持索引版本 2、3、4 的备份，恢复后可能需要重新授权照片目录。
@@ -60,7 +60,7 @@ make dmg            # 生成 DMG 及 SHA-256 校验文件
 
 [Swift macOS 工作流](.github/workflows/swift.yml) 会在推送代码或创建 PR 时运行测试。手动选择 **Run workflow** 只生成可下载的测试包。将版本标签推到 GitHub 后，工作流会从本页对应版本的更新说明中提取条目，生成 [GitHub Release](https://github.com/bytezr/xpix/releases) 并附上 DMG 与 SHA-256 文件。
 
-- `v0.3.0-rc.1` 发布预发行版，使用 ad-hoc 签名，未经 Apple 公证。
+- `v0.3.0-rc.N` 发布预发行版，使用 ad-hoc 签名，未经 Apple 公证。每次使用新的候选序号。
 - `v0.3.0` 发布正式版，需要先[配置签名与公证](docs/RELEASE.md#github-自动发布)。签名或公证失败会停止发布。
 
 ### xpix 命令行

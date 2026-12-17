@@ -2,7 +2,9 @@
 
 [用户更新说明](../README.md#030-更新说明) · [开发指南](../Native/README.md) · [后续规划](ROADMAP.md)
 
-**2026-12-16 · 构建 3 · 本地候选版**。本次计划发布 Pixora.app。`xpix` CLI 维持 0.1.0，独立构建。安装包尚未使用 Developer ID 签名或提交 Apple 公证，也未上传或创建发布标签。
+**2026-12-17 · 构建 3 · [0.3.0 RC 1 预发行版](https://github.com/bytezr/xpix/releases/tag/v0.3.0-rc.1)**。本次发布 Pixora.app，使用 ad-hoc 签名，未经 Apple 公证。`xpix` CLI 维持 0.1.0，独立构建。
+
+[RC 1 的测试、构建和打包](https://github.com/bytezr/xpix/actions/runs/49965231690/job/154009911240)均已通过。自动发布时查询标签的路径有误，已手动发布该次构建的 DMG 和校验文件，并复核公开下载。后续发布请使用包含标签查询修复的提交。
 
 ## 发布范围
 
@@ -44,7 +46,7 @@ hdiutil verify artifacts/Pixora-0.3.0.dmg
 3. 只读挂载 DMG，确认包含 `Pixora.app` 和 `Applications` 链接。对挂载的 App 执行 `codesign --verify --deep --strict`，核对版本、构建号和权限。检查结束后推出映像。
 4. 在干净测试账户中安装并首次启动。使用测试照片与旧版资料库副本，避免直接升级唯一的资料库。
 
-## 对外发布前
+## 正式发布前
 
 - [ ] 在 macOS 14 和 Intel 真机完成启动、目录授权、扫描、挑片、编辑和导出验证。复测最小窗口、跨页键盘操作和 VoiceOver。
 - [ ] 用旧版建立资料库并执行「文件 → 备份资料库…」。单独保存原片和 XMP。实际安装新版后检查评分、旗标、关键词、编辑、重启和备份恢复。旧版应用不能直接打开版本 4 索引，回退需要兼容的旧索引备份。
@@ -61,7 +63,7 @@ hdiutil verify artifacts/Pixora-0.3.0.dmg
 | --- | --- |
 | 分支推送或 Pull Request | 执行测试、构建和 DMG 校验 |
 | [Actions → Swift macOS](https://github.com/bytezr/xpix/actions/workflows/swift.yml) → Run workflow | 生成 `pixora-macos` 测试包供下载，不创建标签或 Release |
-| 推送 `v0.3.0-rc.1` | 使用 ad-hoc 签名，创建标有未公证提示的 Pre-release，不标为 Latest |
+| 推送 `v0.3.0-rc.2` 等新候选标签 | 使用 ad-hoc 签名，创建标有未公证提示的 Pre-release，不标为 Latest |
 | 推送 `v0.3.0` | Developer ID 签名与 Apple 公证通过后创建正式 Release，缺少凭据时直接失败 |
 
 ### 一次性配置
@@ -84,20 +86,20 @@ hdiutil verify artifacts/Pixora-0.3.0.dmg
 
 先更新 `Native/project.yml` 的版本和构建号，同步生成的 Xcode 工程。在 [README](../README.md) 中使用 `## 0.3.0 更新说明` 这样的二级标题，每条更新用 `- ` 开头并写在独立一行。合入 `main` 后，确认目标提交已通过 CI。
 
-用下列命令预览发布说明并发布测试版。标签必须指向已进入 `main` 的提交，版本号必须与 `MARKETING_VERSION` 一致。
+以下以第二个候选版为例。标签必须指向已进入 `main` 的提交，版本号必须与 `MARKETING_VERSION` 一致。已发布的标签保留原指向。
 
 ```sh
 git switch main
 git pull --ff-only origin main
-python3 scripts/release-notes.py v0.3.0-rc.1
-git tag -a v0.3.0-rc.1 -m "Pixora 0.3.0 RC 1"
-git push origin refs/tags/v0.3.0-rc.1
+python3 scripts/release-notes.py v0.3.0-rc.2
+git tag -a v0.3.0-rc.2 -m "Pixora 0.3.0 RC 2"
+git push origin refs/tags/v0.3.0-rc.2
 ```
 
-测试版验收完毕并确认签名配置后，可以对同一提交发布正式版。若源码已修改，应先发布并验证下一个候选标签，如 `v0.3.0-rc.2`。
+测试版验收完毕并确认签名配置后，可以对同一提交发布正式版。若源码已修改，应先发布并验证下一个候选标签。
 
 ```sh
-git tag -a v0.3.0 -m "Pixora 0.3.0" 'v0.3.0-rc.1^{commit}'
+git tag -a v0.3.0 -m "Pixora 0.3.0" 'v0.3.0-rc.2^{commit}'
 git push origin refs/tags/v0.3.0
 ```
 
