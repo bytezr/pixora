@@ -46,6 +46,15 @@ extension CoreTests {
     XCTAssertEqual(try gradedGrey(0.05) { $0.blacks = -100 }, 0, accuracy: 0.005)
     XCTAssertGreaterThan(try gradedGrey(0) { $0.blacks = 100 }, 0.02)
   }
+  func testBehaviorMonotoneCurveLimitsBothSlopesOnAShallowInterval() {
+    // The middle interval has secant 0.25 and normalized tangents (3, 4).
+    // Limiting their length to 3 scales both by 3/5.
+    let curve = MonotoneCurve(xs: [0, 0.25, 0.75, 1], ys: [0, 0.3125, 0.4375, 0.875])
+    XCTAssertEqual(curve.slopes[0], 1.25)
+    XCTAssertEqual(curve.slopes[1], 0.45, accuracy: 1e-12)
+    XCTAssertEqual(curve.slopes[2], 0.60, accuracy: 1e-12)
+    XCTAssertEqual(curve.slopes[3], 1.75)
+  }
   func testToneCurveNeverTurnsABrighterToneDarker() {
     let settings: [(String, [Float])] = [
       ("contrast", [100, -100]), ("highlights", [100, -100]), ("shadows", [100, -100]),

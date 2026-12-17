@@ -106,16 +106,21 @@ struct MonotoneCurve {
   }
   static func slopes(_ xs: [Double], _ ys: [Double]) -> [Double] {
     let n = xs.count
-    let d = (0..<(n - 1)).map { (ys[$0 + 1] - ys[$0]) / (xs[$0 + 1] - xs[$0]) }
+    var d = [Double](repeating: 0, count: n - 1)
+    for i in d.indices {
+      let dx = xs[i + 1] - xs[i]
+      let dy = ys[i + 1] - ys[i]
+      d[i] = dy / dx
+    }
     var m = [Double](repeating: 0, count: n)
     m[0] = d[0]
     m[n - 1] = d[n - 2]
     for i in 1..<(n - 1) { m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2 }
-    for i in 0..<(n - 1) where d[i] == 0 {
+    for i in d.indices where d[i] == 0 {
       m[i] = 0
       m[i + 1] = 0
     }
-    for i in 0..<(n - 1) where d[i] != 0 {
+    for i in d.indices where d[i] != 0 {
       let a = m[i] / d[i], b = m[i + 1] / d[i]
       let s = a * a + b * b
       if s > 9 {
